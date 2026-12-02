@@ -1,17 +1,21 @@
 import React, { useState, useEffect } from 'react';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import { User, Sparkles, CheckCircle2, Search } from 'lucide-react';
 import { Status_badge } from './Status_badge';
 
 const DEMO_SCENARIOS = [
   {
     question: "Đặt cọc mua nhà bằng giấy tay có hủy được không và phạt cọc ra sao?",
-    answer: "Căn cứ **Điều 328 Bộ luật Dân sự 2015**:\n\n1. **Hiệu lực**: Hợp đồng đặt cọc giấy tay vẫn có hiệu lực pháp lý nếu có chữ ký xác nhận tự nguyện của các bên.\n2. **Phạt cọc**: Nếu bên nhận cọc từ chối giao kết tiếp hợp đồng, phải hoàn trả tiền cọc và trả thêm một khoản tương đương giá trị đặt cọc.\n\n*Status Badge: [Còn hiệu lực]*",
-    badge: "Bộ luật Dân sự 2015"
+    answer: "Căn cứ **Điều 328 Bộ luật Dân sự 2015**:\n\n1. **Hiệu lực**: Hợp đồng đặt cọc giấy tay vẫn có hiệu lực pháp lý nếu có chữ ký xác nhận tự nguyện của các bên.\n2. **Phạt cọc**: Nếu bên nhận cọc từ chối giao kết tiếp hợp đồng, phải hoàn trả tiền cọc và trả thêm một khoản tương đương giá trị đặt cọc.",
+    badge: "Bộ luật Dân sự 2015",
+    statusLabel: "Văn bản còn hiệu lực"
   },
   {
     question: "Nghỉ việc không báo trước 45 ngày có được hưởng trợ cấp thất nghiệp không?",
-    answer: "Căn cứ **Điều 49 Luật Việc làm 2013** & **Điều 35 Bộ luật Lao động 2019**:\n\n* **Trường hợp đơn phương chấm dứt trái pháp luật** (không đủ thời hạn báo trước): Người lao động **KHÔNG** đủ điều kiện nhận trợ cấp thất nghiệp.\n\n*Status Badge: [Còn hiệu lực]*",
-    badge: "Luật Việc làm & Bộ luật Lao động"
+    answer: "Căn cứ **Điều 49 Luật Việc làm 2013** & **Điều 35 Bộ luật Lao động 2019**:\n\n- **Trường hợp đơn phương chấm dứt trái pháp luật** (không đủ thời hạn báo trước): Người lao động **KHÔNG** đủ điều kiện nhận trợ cấp thất nghiệp.",
+    badge: "Luật Việc làm & Bộ luật Lao động",
+    statusLabel: "Văn bản còn hiệu lực"
   }
 ];
 
@@ -44,7 +48,7 @@ export const Hero_chat_demo: React.FC = () => {
           setTypedAnswer(a.substring(0, typedAnswer.length + 3));
         }, 20);
       } else {
-        setStage('completed');
+        timer = setTimeout(() => setStage('completed'), 0);
       }
     } else if (stage === 'completed') {
       timer = setTimeout(() => {
@@ -56,7 +60,7 @@ export const Hero_chat_demo: React.FC = () => {
     }
 
     return () => clearTimeout(timer);
-  }, [stage, typedQuestion, typedAnswer, scenarioIdx]);
+  }, [stage, typedQuestion, typedAnswer, currentScenario.question, currentScenario.answer]);
 
   return (
     <div className="w-full rounded-2xl border-2 border-slate-200/80 bg-white shadow-2xl overflow-hidden text-left font-sans ring-1 ring-black/5">
@@ -143,12 +147,23 @@ export const Hero_chat_demo: React.FC = () => {
                 </div>
               ) : (
                 <div className="space-y-2">
-                  <p className="whitespace-pre-wrap font-sans text-slate-700">
-                    {typedAnswer.replace('*Status Badge: [Còn hiệu lực]*', '')}
-                  </p>
-                  {typedAnswer.includes('Còn hiệu lực') && (
+                  <div className="font-sans text-slate-700 leading-relaxed space-y-2">
+                    <ReactMarkdown
+                      remarkPlugins={[remarkGfm]}
+                      components={{
+                        p: ({ children }) => <p className="mb-2 last:mb-0 leading-relaxed">{children}</p>,
+                        strong: ({ children }) => <strong className="font-semibold text-[#0F172A]">{children}</strong>,
+                        ol: ({ children }) => <ol className="list-decimal list-inside space-y-1.5 my-1.5">{children}</ol>,
+                        ul: ({ children }) => <ul className="list-disc list-inside space-y-1.5 my-1.5">{children}</ul>,
+                        li: ({ children }) => <li className="leading-relaxed">{children}</li>,
+                      }}
+                    >
+                      {typedAnswer}
+                    </ReactMarkdown>
+                  </div>
+                  {stage === 'completed' && currentScenario.statusLabel && (
                     <div className="pt-2">
-                      <Status_badge status="valid" label="Văn bản còn hiệu lực" />
+                      <Status_badge status="valid" label={currentScenario.statusLabel} />
                     </div>
                   )}
                   {stage === 'streaming_answer' && (
@@ -164,7 +179,7 @@ export const Hero_chat_demo: React.FC = () => {
       {/* Demo Footer with Micro Progress Bar */}
       <div className="border-t border-slate-200 bg-slate-50 px-4 py-2 space-y-1.5">
         <div className="flex items-center justify-between text-xs text-slate-400">
-          <span>* Minh họa hội thoại Trợ lý Legal AI</span>
+          <span>Minh họa hội thoại Trợ lý Legal AI</span>
           <span className="text-[#2563EB] font-semibold">Live Interactive Demo</span>
         </div>
         {/* Progress Bar showing typing/streaming state */}

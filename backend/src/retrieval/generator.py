@@ -5,7 +5,8 @@ Nhận top-K chunks sau Reranker, xây dựng system prompt chuyên pháp lý,
 gửi đến LLM và trả về câu trả lời.
 
 Backend được hỗ trợ:
-- LM Studio / OpenAI-compatible (local, mặc định)
+- LM Studio / OpenAI-compatible (local, mặc định — vd: Qwen 2.5 Instruct)
+- Ollama Local LLM (chạy qwen3:4b + Thinking mode)
 - Google Gemini API (cloud, free-tier, ưu tiên nếu GEMINI_API_KEY được set)
 
 Thiết kế:
@@ -16,9 +17,18 @@ Thiết kế:
 """
 
 import os
-from typing import List, Dict, Any, Optional, Iterator
+import re
+from typing import List, Dict, Any, Optional, Iterator, Tuple
 from openai import OpenAI, APIError, APIConnectionError
 from loguru import logger
+
+# Ollama Local LLM SDK (dùng cho qwen3:4b + Thinking mode)
+try:
+    import ollama as ollama_sdk
+    _OLLAMA_AVAILABLE = True
+except ImportError:
+    ollama_sdk = None
+    _OLLAMA_AVAILABLE = False
 
 # Google Gemini SDK (chuẩn mới google-genai, thay thế google-generativeai đã deprecated)
 try:
@@ -79,6 +89,30 @@ MAX_CONTEXT_CHUNKS= 10
 MIN_LOOP_PARAGRAPH_CHARS = 40
 
 
+def split_thinking_tags(text: str) -> Tuple[Optional[str], str]:
+    """Tách nội dung trong thẻ <think>...</think> (nếu có) khỏi câu trả lời chính."""
+    if not text:
+        return None, ""
+    think_blocks: List[str] = []
+
+    def _collect(match: re.Match) -> str:
+        inner = match.group(1).strip()
+        if inner:
+            think_blocks.append(inner)
+        return ""
+
+    cleaned = re.sub(r"<think>(.*?)</think>", _collect, text, flags=re.DOTALL | re.IGNORECASE)
+    # Trường hợp model cắt giữa chừng trước khi đóng </think>
+    if "<think>" in cleaned.lower():
+        parts = re.split(r"<think>", cleaned, maxsplit=1, flags=re.IGNORECASE)
+        cleaned = parts[0]
+        if len(parts) > 1 and parts[1].strip():
+            think_blocks.append(parts[1].strip())
+
+    thinking = "\n\n".join(think_blocks).strip() if think_blocks else None
+    return thinking, cleaned.strip()
+
+
 def find_loop_cut(text: str) -> Optional[int]:
     """
     Model nhỏ ở temperature thấp đôi khi lặp nguyên một khối đến hết max_tokens.
@@ -107,9 +141,10 @@ class LegalGenerator:
     """
     Stage 5: Dùng LLM để sinh câu trả lời pháp lý từ top-K chunks đã rerank.
 
-    Hỗ trợ 2 backend (chọn tự động qua GEMINI_API_KEY trong .env):
-    - Gemini (Google Cloud free-tier): ưu tiên khi GEMINI_API_KEY được set
-    - LM Studio / OpenAI-compatible (local): mặc định khi không có Gemini key
+    Hỗ trợ 3 backend:
+    - LM Studio / OpenAI-compatible (local, mặc định — vd: Qwen 2.5 Instruct)
+    - Ollama Local LLM (chạy qwen3:4b + Thinking mode)
+    - Gemini (Google Cloud free-tier): ưu tiên mặc định khi GEMINI_API_KEY được set
 
     Sử dụng trong query router sau Stage 4 (Reranker).
     """
@@ -128,16 +163,29 @@ class LegalGenerator:
         # Gemini config (ưu tiên nếu được cung cấp hoặc có trong env)
         gemini_api_key: Optional[str] = None,
         gemini_model: Optional[str] = None,
+        # Ollama config (cho qwen3:4b + Thinking mode)
+        ollama_host: Optional[str] = None,
+        ollama_model: Optional[str] = None,
     ):
         self.model = model
         self.temperature = temperature
         self.max_tokens = max_tokens
+        self._timeout = timeout
+        self._ollama_host = ollama_host or os.getenv("OLLAMA_HOST", "http://localhost:11434")
+        self._ollama_model = ollama_model or os.getenv("OLLAMA_MODEL_NAME", "qwen3:4b")
 
-        # ── Conversation history (sliding window, chỉ dùng cho LM Studio) ──
+        # ── Conversation history (sliding window) ──
         # Mỗi phần tử: {"role": "user"|"assistant", "content": str}
         self._history: List[Dict[str, str]] = []
 
-        # ── Chọn backend: Gemini ưu tiên nếu có key ──────────────
+        # Luôn giữ OpenAI-compatible client cho LM Studio để user có thể chọn linh hoạt ở UI
+        self.client = OpenAI(
+            base_url=base_url,
+            api_key=api_key,
+            timeout=timeout,
+        )
+
+        # ── Chọn backend mặc định: Gemini ưu tiên nếu có key ──────────────
         _gemini_key = gemini_api_key or os.getenv("GEMINI_API_KEY", "")
         _gemini_model = gemini_model or os.getenv("GEMINI_MODEL", "gemini-2.0-flash")
 
@@ -150,9 +198,8 @@ class LegalGenerator:
             )
             self._backend = "gemini"
             self._gemini_model_name = _gemini_model
-            self.client = None  # LM Studio client không cần
             logger.info(
-                f"LegalGenerator khởi tạo | backend=Gemini | model={_gemini_model} | "
+                f"LegalGenerator khởi tạo | default_backend=Gemini | model={_gemini_model} | "
                 f"temperature={temperature} | max_output_tokens={max_tokens}"
             )
         else:
@@ -163,14 +210,9 @@ class LegalGenerator:
                 )
             self._gemini_client = None
             self._backend = "lmstudio"
-            self.client = OpenAI(
-                base_url=base_url,
-                api_key=api_key,
-                timeout=timeout,
-            )
             logger.info(
-                f"LegalGenerator khởi tạo | backend=LMStudio | model={model} | "
-                f"base_url={base_url} | temperature={temperature} | max_tokens={max_tokens}"
+                f"LegalGenerator khởi tạo | default_backend=LMStudio | model={model} | "
+                f"ollama_model={self._ollama_model} | base_url={base_url}"
             )
 
     # ── Conversation History Management ──────────────────────────────────────
@@ -232,19 +274,42 @@ class LegalGenerator:
 
         return "\n\n---\n\n".join(parts) if parts else "(Không có điều khoản liên quan)"
 
+    def _build_user_prompt(
+        self,
+        query: str,
+        chunks: List[Dict[str, Any]],
+        extra_system_context: Optional[str] = None,
+    ) -> str:
+        """Xây dựng user prompt từ RAG context và ngữ cảnh web/tool (nếu có)."""
+        context_str = self._build_context(chunks)
+        if extra_system_context:
+            context_str = f"{context_str}\n\n[THÔNG TIN TRA CỨU TRỰC TUYẾN]\n{extra_system_context}"
+        return CONTEXT_TEMPLATE.format(chunks=context_str, query=query)
+
     def _build_messages(
-        self, query: str, chunks: List[Dict[str, Any]], include_history: bool = True
+        self,
+        query: str,
+        chunks: List[Dict[str, Any]],
+        include_history: bool = True,
+        thinking: bool = False,
+        extra_system_context: Optional[str] = None,
+        provider: str = "lmstudio",
     ) -> List[Dict[str, str]]:
         """
-        Xây dựng danh sách messages theo định dạng OpenAI Chat.
+        Xây dựng danh sách messages theo định dạng OpenAI / Ollama Chat.
         Chèn conversation history (nếu có) giữa system prompt và câu hỏi hiện tại.
         """
-        context_str = self._build_context(chunks)
-        user_content = CONTEXT_TEMPLATE.format(chunks=context_str, query=query)
+        user_content = self._build_user_prompt(query, chunks, extra_system_context=extra_system_context)
+        sys_prompt = SYSTEM_PROMPT
+        if thinking and provider == "lmstudio":
+            sys_prompt += (
+                "\n\n## Chế độ Thinking\n"
+                "Hãy trình bày ngắn gọn bước suy luận IRAC bên trong cặp thẻ <think>...</think> "
+                "trước khi viết câu trả lời chính thức bên ngoài."
+            )
 
-        messages: List[Dict[str, str]] = [{"role": "system", "content": SYSTEM_PROMPT}]
+        messages: List[Dict[str, str]] = [{"role": "system", "content": sys_prompt}]
 
-        # Chèn lịch sử hội thoại trước câu hỏi hiện tại (chỉ LM Studio)
         if include_history and self._history:
             messages.extend(self._history)
             logger.debug(f"Đã chèn {self.history_turns} lượt hội thoại vào messages.")
@@ -252,16 +317,32 @@ class LegalGenerator:
         messages.append({"role": "user", "content": user_content})
         return messages
 
-    def _build_user_prompt(self, query: str, chunks: List[Dict[str, Any]]) -> str:
-        """Xây dựng user prompt (dùng cho Gemini, system prompt đã set ở constructor)."""
-        context_str = self._build_context(chunks)
-        return CONTEXT_TEMPLATE.format(chunks=context_str, query=query)
+    def _resolve_backend(
+        self,
+        llm_provider: Optional[str] = None,
+        llm_model: Optional[str] = None,
+    ) -> Tuple[str, str]:
+        """Xác định (provider, model) cho request hiện tại."""
+        provider = (llm_provider or self._backend or "lmstudio").strip().lower()
+        if provider == "ollama":
+            model = (llm_model or self._ollama_model or "qwen3:4b").strip()
+            return "ollama", model
+        if provider == "gemini" and self._gemini_client is not None:
+            model = (llm_model or self._gemini_model_name).strip()
+            return "gemini", model
+        model = (llm_model or self.model).strip()
+        return "lmstudio", model
 
     # ── Gemini Backend ────────────────────────────────────────────────────────
- 
-    def _generate_gemini(self, query: str, chunks: List[Dict[str, Any]]) -> Optional[str]:
+
+    def _generate_gemini(
+        self,
+        query: str,
+        chunks: List[Dict[str, Any]],
+        extra_system_context: Optional[str] = None,
+    ) -> Optional[str]:
         """Sinh câu trả lời qua Gemini API (non-streaming)."""
-        user_prompt = self._build_user_prompt(query, chunks)
+        user_prompt = self._build_user_prompt(query, chunks, extra_system_context=extra_system_context)
         try:
             response = self._gemini_client.models.generate_content(
                 model=self._gemini_model_name,
@@ -277,9 +358,14 @@ class LegalGenerator:
             logger.error(f"Gemini generate lỗi: {e}")
             return None
 
-    def _generate_stream_gemini(self, query: str, chunks: List[Dict[str, Any]]) -> Iterator[str]:
+    def _generate_stream_gemini(
+        self,
+        query: str,
+        chunks: List[Dict[str, Any]],
+        extra_system_context: Optional[str] = None,
+    ) -> Iterator[str]:
         """Sinh câu trả lời qua Gemini API (streaming)."""
-        user_prompt = self._build_user_prompt(query, chunks)
+        user_prompt = self._build_user_prompt(query, chunks, extra_system_context=extra_system_context)
         try:
             for chunk_resp in self._gemini_client.models.generate_content_stream(
                 model=self._gemini_model_name,
@@ -291,49 +377,136 @@ class LegalGenerator:
         except Exception as e:
             logger.error(f"Gemini stream lỗi: {e}")
 
-    # ── Non-streaming Generate ────────────────────────────────────────────────
+    # ── Ollama Backend (qwen3:4b + Thinking) ──────────────────────────────────
 
-    def generate(
+    def _iter_ollama_events(
         self,
         query: str,
         chunks: List[Dict[str, Any]],
-    ) -> Optional[str]:
-        """
-        Sinh câu trả lời pháp lý (non-streaming).
+        model: str,
+        thinking: bool = False,
+        extra_system_context: Optional[str] = None,
+    ) -> Iterator[Dict[str, Any]]:
+        """Stream từng sự kiện thinking/content từ Ollama Local LLM (qwen3:4b)."""
+        if not _OLLAMA_AVAILABLE or ollama_sdk is None:
+            logger.error("Thư viện ollama chưa được cài đặt. Chạy: pip install ollama")
+            yield {"type": "done", "answer": None, "thinking": None, "provider": "ollama", "model": model}
+            return
 
-        Tự động chọn backend Gemini hoặc LM Studio dựa trên cấu hình.
-
-        Args:
-            query: Câu hỏi gốc của user.
-            chunks: Danh sách chunks đã rerank từ Stage 4.
-
-        Returns:
-            Câu trả lời dạng chuỗi, hoặc None nếu LLM lỗi.
-        """
-        if not chunks:
-            logger.warning("Generator: không có chunks → bỏ qua generation.")
-            return None
-
-        logger.info(
-            f"Stage 5 Generate | backend={self._backend} | query='{query[:60]}...' | "
-            f"chunks={min(len(chunks), MAX_CONTEXT_CHUNKS)}"
+        messages = self._build_messages(
+            query,
+            chunks,
+            include_history=True,
+            thinking=thinking,
+            extra_system_context=extra_system_context,
+            provider="ollama",
         )
+        token_budget = max(self.max_tokens, 3072) if thinking else self.max_tokens
+        options = {
+            "temperature": self.temperature,
+            "num_predict": token_budget,
+        }
 
-        # ── Gemini backend ───────────────────────────────────────
-        if self._backend == "gemini":
-            answer = self._generate_gemini(query, chunks)
-            if answer:
-                logger.info(f"Stage 5 done (Gemini) | answer_len={len(answer)} chars")
-            return answer
+        try:
+            client = ollama_sdk.Client(host=self._ollama_host)
+            try:
+                stream = client.chat(
+                    model=model,
+                    messages=messages,
+                    stream=True,
+                    think=thinking,
+                    options=options,
+                )
+            except TypeError:
+                stream = client.chat(
+                    model=model,
+                    messages=messages,
+                    stream=True,
+                    options=options,
+                )
 
-        # ── LM Studio backend (stream nội bộ để detect loop sớm) ─
-        messages = self._build_messages(query, chunks, include_history=True)
+            thinking_parts: List[str] = []
+            content = ""
+            for event in stream:
+                msg = getattr(event, "message", None) or (event.get("message") if isinstance(event, dict) else None)
+                if not msg:
+                    continue
+                t_piece = getattr(msg, "thinking", None) if not isinstance(msg, dict) else msg.get("thinking")
+                if t_piece:
+                    thinking_parts.append(t_piece)
+                    if thinking:
+                        yield {"type": "thinking", "delta": t_piece}
+                c_piece = getattr(msg, "content", None) if not isinstance(msg, dict) else msg.get("content")
+                if c_piece:
+                    content += c_piece
+                    yield {"type": "content", "delta": c_piece}
+                    if "\n" in c_piece:
+                        cut = find_loop_cut(content)
+                        if cut is not None:
+                            logger.warning(f"Ollama: phát hiện lặp khối ở ký tự {cut} → dừng sinh và cắt.")
+                            content = content[:cut]
+                            break
+
+            cut = find_loop_cut(content)
+            if cut is not None:
+                content = content[:cut]
+
+            inline_think, clean_answer = split_thinking_tags(content)
+            combined_think = "".join(thinking_parts).strip() or inline_think
+
+            if not clean_answer:
+                logger.warning("Generator (Ollama): trả về content rỗng.")
+                yield {
+                    "type": "done",
+                    "answer": None,
+                    "thinking": combined_think if thinking else None,
+                    "provider": "ollama",
+                    "model": model,
+                }
+                return
+
+            self.add_to_history(query, clean_answer)
+            logger.info(
+                f"Stage 5 done (Ollama/{model}) | answer_len={len(clean_answer)} chars | "
+                f"thinking={'yes' if combined_think else 'no'} | history={self.history_turns}/{self.MAX_HISTORY_TURNS}"
+            )
+            yield {
+                "type": "done",
+                "answer": clean_answer,
+                "thinking": combined_think if thinking else None,
+                "provider": "ollama",
+                "model": model,
+            }
+        except Exception as e:
+            logger.error(f"Generator (Ollama/{model}) lỗi tại {self._ollama_host}: {e}")
+            yield {"type": "done", "answer": None, "thinking": None, "provider": "ollama", "model": model}
+
+    # ── LM Studio Backend ─────────────────────────────────────────────────────
+
+    def _iter_lmstudio_events(
+        self,
+        query: str,
+        chunks: List[Dict[str, Any]],
+        model: str,
+        thinking: bool = False,
+        extra_system_context: Optional[str] = None,
+    ) -> Iterator[Dict[str, Any]]:
+        """Stream từng sự kiện content từ LM Studio OpenAI-compatible API."""
+        messages = self._build_messages(
+            query,
+            chunks,
+            include_history=True,
+            thinking=thinking,
+            extra_system_context=extra_system_context,
+            provider="lmstudio",
+        )
+        token_budget = max(self.max_tokens, 3072) if thinking else self.max_tokens
         try:
             stream = self.client.chat.completions.create(
-                model=self.model,
+                model=model,
                 messages=messages,
                 temperature=self.temperature,
-                max_tokens=self.max_tokens,
+                max_tokens=token_budget,
                 stream=True,
             )
 
@@ -343,6 +516,7 @@ class LegalGenerator:
                 if not (delta and delta.content):
                     continue
                 content += delta.content
+                yield {"type": "content", "delta": delta.content}
                 if "\n" in delta.content:
                     cut = find_loop_cut(content)
                     if cut is not None:
@@ -355,28 +529,147 @@ class LegalGenerator:
                 if cut is not None:
                     content = content[:cut]
 
-            if not content or not content.strip():
+            think_block, clean_answer = split_thinking_tags(content)
+            if not clean_answer:
                 logger.warning("Generator: LLM trả về content rỗng.")
-                return None
+                yield {
+                    "type": "done",
+                    "answer": None,
+                    "thinking": think_block if thinking else None,
+                    "provider": "lmstudio",
+                    "model": model,
+                }
+                return
 
-            answer = content.strip()
-            # ── Lưu lượt này vào conversation history ────────────
-            self.add_to_history(query, answer)
+            self.add_to_history(query, clean_answer)
             logger.info(
-                f"Stage 5 done (LMStudio) | answer_len={len(answer)} chars | "
+                f"Stage 5 done (LMStudio/{model}) | answer_len={len(clean_answer)} chars | "
                 f"history={self.history_turns}/{self.MAX_HISTORY_TURNS} turns"
             )
-            return answer
+            yield {
+                "type": "done",
+                "answer": clean_answer,
+                "thinking": think_block if thinking else None,
+                "provider": "lmstudio",
+                "model": model,
+            }
 
         except APIConnectionError as e:
             logger.error(f"Generator: Không kết nối được LLM ({self.client.base_url}): {e}")
-            return None
+            yield {"type": "done", "answer": None, "thinking": None, "provider": "lmstudio", "model": model}
         except APIError as e:
             logger.error(f"Generator: LLM API lỗi (status={e.status_code}): {e.message}")
-            return None
+            yield {"type": "done", "answer": None, "thinking": None, "provider": "lmstudio", "model": model}
         except Exception as e:
             logger.error(f"Generator: Lỗi không xác định: {e}")
-            return None
+            yield {"type": "done", "answer": None, "thinking": None, "provider": "lmstudio", "model": model}
+
+    # ── Unified Streaming Events & Non-streaming Generate ─────────────────────
+
+    def generate_stream_events(
+        self,
+        query: str,
+        chunks: List[Dict[str, Any]],
+        llm_provider: Optional[str] = None,
+        llm_model: Optional[str] = None,
+        thinking: bool = False,
+        extra_system_context: Optional[str] = None,
+    ) -> Iterator[Dict[str, Any]]:
+        """
+        Stream có cấu trúc gồm các event:
+        - {"type": "thinking", "delta": str}
+        - {"type": "content", "delta": str}
+        - {"type": "done", "answer": Optional[str], "thinking": Optional[str], "provider": str, "model": str}
+        """
+        provider, target_model = self._resolve_backend(llm_provider, llm_model)
+        if not chunks and not extra_system_context:
+            logger.warning("Generator: không có chunks → bỏ qua generation.")
+            yield {"type": "done", "answer": None, "thinking": None, "provider": provider, "model": target_model}
+            return
+
+        logger.info(
+            f"Stage 5 Generate | backend={provider} | model={target_model} | thinking={thinking} | "
+            f"query='{query[:60]}...' | chunks={min(len(chunks), MAX_CONTEXT_CHUNKS)}"
+        )
+
+        if provider == "gemini":
+            parts: List[str] = []
+            for delta in self._generate_stream_gemini(query, chunks, extra_system_context=extra_system_context):
+                parts.append(delta)
+                yield {"type": "content", "delta": delta}
+            answer = "".join(parts).strip() or None
+            yield {"type": "done", "answer": answer, "thinking": None, "provider": provider, "model": target_model}
+            return
+
+        if provider == "ollama":
+            yield from self._iter_ollama_events(
+                query=query,
+                chunks=chunks,
+                model=target_model,
+                thinking=thinking,
+                extra_system_context=extra_system_context,
+            )
+            return
+
+        yield from self._iter_lmstudio_events(
+            query=query,
+            chunks=chunks,
+            model=target_model,
+            thinking=thinking,
+            extra_system_context=extra_system_context,
+        )
+
+    def generate_detailed(
+        self,
+        query: str,
+        chunks: List[Dict[str, Any]],
+        llm_provider: Optional[str] = None,
+        llm_model: Optional[str] = None,
+        thinking: bool = False,
+        extra_system_context: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Sinh câu trả lời pháp lý kèm metadata (answer, thinking, provider, model).
+        """
+        final_event: Dict[str, Any] = {"answer": None, "thinking": None, "provider": "", "model": ""}
+        for ev in self.generate_stream_events(
+            query=query,
+            chunks=chunks,
+            llm_provider=llm_provider,
+            llm_model=llm_model,
+            thinking=thinking,
+            extra_system_context=extra_system_context,
+        ):
+            if ev.get("type") == "done":
+                final_event = {
+                    "answer": ev.get("answer"),
+                    "thinking": ev.get("thinking"),
+                    "provider": ev.get("provider"),
+                    "model": ev.get("model"),
+                }
+        return final_event
+
+    def generate(
+        self,
+        query: str,
+        chunks: List[Dict[str, Any]],
+        llm_provider: Optional[str] = None,
+        llm_model: Optional[str] = None,
+        thinking: bool = False,
+        extra_system_context: Optional[str] = None,
+    ) -> Optional[str]:
+        """
+        Sinh câu trả lời pháp lý (non-streaming), tương thích ngược trả về chuỗi hoặc None.
+        """
+        result = self.generate_detailed(
+            query=query,
+            chunks=chunks,
+            llm_provider=llm_provider,
+            llm_model=llm_model,
+            thinking=thinking,
+            extra_system_context=extra_system_context,
+        )
+        return result.get("answer")
 
     # ── Streaming Generate ────────────────────────────────────────────────────
 
@@ -384,62 +677,23 @@ class LegalGenerator:
         self,
         query: str,
         chunks: List[Dict[str, Any]],
+        llm_provider: Optional[str] = None,
+        llm_model: Optional[str] = None,
+        thinking: bool = False,
+        extra_system_context: Optional[str] = None,
     ) -> Iterator[str]:
         """
         Sinh câu trả lời pháp lý theo từng token (streaming).
-
-        Tự động chọn backend Gemini hoặc LM Studio.
-        Dùng cho FastAPI StreamingResponse hoặc SSE.
-
-        Ví dụ:
-            for token in generator.generate_stream(query, chunks):
-                print(token, end="", flush=True)
+        Hỗ trợ LM Studio, Ollama (qwen3:4b) và Gemini.
         """
-        if not chunks:
-            logger.warning("Generator stream: không có chunks.")
-            return
-
-        logger.info(
-            f"Stage 5 Stream | backend={self._backend} | query='{query[:60]}...' | "
-            f"chunks={min(len(chunks), MAX_CONTEXT_CHUNKS)}"
-        )
-
-        # ── Gemini streaming ─────────────────────────────────────
-        if self._backend == "gemini":
-            yield from self._generate_stream_gemini(query, chunks)
-            return
-
-        # ── LM Studio streaming ───────────────────────────────────
-        messages = self._build_messages(query, chunks, include_history=True)
-        collected: List[str] = []
-        try:
-            stream = self.client.chat.completions.create(
-                model=self.model,
-                messages=messages,
-                temperature=self.temperature,
-                max_tokens=self.max_tokens,
-                stream=True,
-            )
-
-            for chunk_event in stream:
-                delta = chunk_event.choices[0].delta if chunk_event.choices else None
-                if delta and delta.content:
-                    collected.append(delta.content)
-                    yield delta.content
-
-        except APIConnectionError as e:
-            logger.error(f"Generator stream: Không kết nối LLM: {e}")
-        except APIError as e:
-            logger.error(f"Generator stream: API lỗi: {e}")
-        except Exception as e:
-            logger.error(f"Generator stream: Lỗi: {e}")
-        finally:
-            # Lưu lượt hội thoại vào history sau khi stream hoàn tất
-            if collected:
-                full_answer = "".join(collected).strip()
-                self.add_to_history(query, full_answer)
-                logger.info(
-                    f"Stage 5 stream done (LMStudio) | answer_len={len(full_answer)} chars | "
-                    f"history={self.history_turns}/{self.MAX_HISTORY_TURNS} turns"
-                )
+        for ev in self.generate_stream_events(
+            query=query,
+            chunks=chunks,
+            llm_provider=llm_provider,
+            llm_model=llm_model,
+            thinking=thinking,
+            extra_system_context=extra_system_context,
+        ):
+            if ev.get("type") == "content" and ev.get("delta"):
+                yield ev["delta"]
 

@@ -8,7 +8,8 @@ import { Assistant_panel } from '@/components/drafting/Assistant_panel';
 import { Export_menu } from '@/components/drafting/Export_menu';
 import { getTemplate } from '@/lib/drafting/templates';
 import { draftService, NEW_DRAFT_ID } from '@/lib/drafting/draft-service';
-import { askAssistant, getAssistantStatus, type AssistantStatus } from '@/lib/drafting/ai-service';
+import { askAssistantStream, getAssistantStatus, type AssistantStatus } from '@/lib/drafting/ai-service';
+import { getLlmModelOption, type LlmModelOption } from '@/lib/llm-options';
 import { exportFileName, resolveDocument } from '@/lib/drafting/document';
 import { printDocument } from '@/lib/drafting/export-pdf';
 import { useDraftState, editStatus } from '@/lib/drafting/use-draft-state';
@@ -149,7 +150,15 @@ const Workspace: React.FC<{ draft: Draft; template: DraftTemplate; onCreated: (d
   const [aiOpen, setAiOpen] = useState(() => window.matchMedia('(min-width: 1024px)').matches);
   const [outlineOpen, setOutlineOpen] = useState(false);
   const [aiStatus, setAiStatus] = useState<AssistantStatus | null>(null);
+  const [selectedModelId, setSelectedModelId] = useState<LlmModelOption['id']>(() => {
+    const saved = localStorage.getItem('luuhanh_drafting_llm_model_id');
+    return getLlmModelOption(saved).id;
+  });
+  const [thinkingEnabled, setThinkingEnabled] = useState<boolean>(() => {
+    return localStorage.getItem('luuhanh_drafting_thinking_enabled') === 'true';
+  });
   const [pending, setPending] = useState(false);
+  const [streamingThinking, setStreamingThinking] = useState('');
   const [prefill, setPrefill] = useState<{ text: string; nonce: number } | null>(null);
   const [saveState, setSaveState] = useState<SaveState>('saved');
   const [toast, setToast] = useState<{ id: number; message: string } | null>(null);
@@ -180,19 +189,37 @@ const Workspace: React.FC<{ draft: Draft; template: DraftTemplate; onCreated: (d
     };
   }, [title]);
 
+  const selectedModel = useMemo(() => getLlmModelOption(selectedModelId), [selectedModelId]);
+
+  const handleSelectModel = useCallback((id: LlmModelOption['id']) => {
+    setSelectedModelId(id);
+    setAiStatus(null);
+    localStorage.setItem('luuhanh_drafting_llm_model_id', id);
+  }, []);
+
+  const handleToggleThinking = useCallback(() => {
+    setThinkingEnabled((prev) => {
+      const next = !prev;
+      localStorage.setItem('luuhanh_drafting_thinking_enabled', String(next));
+      return next;
+    });
+  }, []);
+
   // ── Trợ lý AI có dùng được không ──
   const recheckAi = useCallback(() => {
     setAiStatus(null);
-    getAssistantStatus().then(setAiStatus);
-  }, []);
+    getAssistantStatus({ llmProvider: selectedModel.provider, llmModel: selectedModel.model }).then(setAiStatus);
+  }, [selectedModel]);
   useEffect(() => {
     let alive = true;
-    getAssistantStatus().then((s) => alive && setAiStatus(s));
+    getAssistantStatus({ llmProvider: selectedModel.provider, llmModel: selectedModel.model }).then(
+      (s) => alive && setAiStatus(s),
+    );
     return () => {
       alive = false;
       abortRef.current?.abort();
     };
-  }, []);
+  }, [selectedModel]);
 
   // ── Tên bản nháp tự theo nội dung, cho tới khi người dùng tự đặt tên ──
   const autoTitle = template.draftTitle?.(values);
@@ -297,10 +324,24 @@ const Workspace: React.FC<{ draft: Draft; template: DraftTemplate; onCreated: (d
       const { values: sentValues, chat: history, activeField: focus } = latest.current;
       setChat((c) => [...c, { id: uid(), role: 'user', content: text, created_at: nowIso(), focus_field: focus ?? undefined }]);
       setPending(true);
+      setStreamingThinking('');
       const ctrl = new AbortController();
       abortRef.current = ctrl;
       try {
-        const res = await askAssistant({ template, values: sentValues, history, message: text, focusField: focus }, ctrl.signal);
+        const res = await askAssistantStream(
+          {
+            template,
+            values: sentValues,
+            history,
+            message: text,
+            focusField: focus,
+            llmProvider: selectedModel.provider,
+            llmModel: selectedModel.model,
+            thinking: selectedModel.supportsNativeThinking && thinkingEnabled,
+          },
+          { onThinking: (t) => setStreamingThinking(t) },
+          ctrl.signal,
+        );
         const current = latest.current.values;
         const dropped = [...(res.dropped ?? [])];
         const edits: FieldEdit[] = [];
@@ -318,18 +359,30 @@ const Workspace: React.FC<{ draft: Draft; template: DraftTemplate; onCreated: (d
         applyEdits(edits, 'ai');
         setChat((c) => [
           ...c,
-          { id: uid(), role: 'assistant', content: res.reply, created_at: nowIso(), edits: edits.length ? edits : undefined, dropped: dropped.length ? dropped : undefined },
+          {
+            id: uid(),
+            role: 'assistant',
+            content: res.reply,
+            created_at: nowIso(),
+            edits: edits.length ? edits : undefined,
+            dropped: dropped.length ? dropped : undefined,
+            thinking: res.thinking,
+            model: res.model,
+          },
         ]);
       } catch (e) {
         const content = ctrl.signal.aborted ? 'Đã dừng theo yêu cầu của bạn.' : e instanceof Error ? e.message : 'Trợ lý gặp lỗi.';
         setChat((c) => [...c, { id: uid(), role: 'assistant', content, created_at: nowIso(), error: true }]);
-        if (!ctrl.signal.aborted) getAssistantStatus().then(setAiStatus);
+        if (!ctrl.signal.aborted) {
+          getAssistantStatus({ llmProvider: selectedModel.provider, llmModel: selectedModel.model }).then(setAiStatus);
+        }
       } finally {
         if (abortRef.current === ctrl) abortRef.current = null;
+        setStreamingThinking('');
         setPending(false);
       }
     },
-    [template, applyEdits],
+    [template, applyEdits, selectedModel, thinkingEnabled],
   );
 
   const toggleEdits = useCallback(
@@ -434,8 +487,13 @@ const Workspace: React.FC<{ draft: Draft; template: DraftTemplate; onCreated: (d
       chat={chat}
       status={aiStatus}
       pending={pending}
+      streamingThinking={streamingThinking}
       activeField={activeField}
       prefill={prefill}
+      modelId={selectedModelId}
+      thinking={thinkingEnabled}
+      onChangeModel={handleSelectModel}
+      onToggleThinking={handleToggleThinking}
       onSend={send}
       onStop={() => abortRef.current?.abort()}
       onRevert={(id, fields) => toggleEdits(id, fields, 'revert')}

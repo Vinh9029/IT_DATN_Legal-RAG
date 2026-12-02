@@ -15,6 +15,13 @@ import {
   SUGGESTED_QUESTIONS, 
   streamLegalAnswer 
 } from '@/lib/chat-service';
+import {
+  LLM_MODEL_OPTIONS,
+  SLASH_COMMANDS,
+  getLlmModelOption,
+  type LlmModelOption,
+  type SlashCommandDef,
+} from '@/lib/llm-options';
 import { 
   getThreads, 
   getThread, 
@@ -58,7 +65,12 @@ import {
   Maximize2, 
   Minimize2, 
   X, 
-  CornerDownRight 
+  CornerDownRight,
+  Brain,
+  Cpu,
+  Globe,
+  ExternalLink,
+  Wrench
 } from 'lucide-react';
 
 
@@ -99,6 +111,74 @@ export const Assistant: React.FC = () => {
     return localStorage.getItem('rag_verbose_mode') === 'true';
   });
   const [expandedVerboseMsgId, setExpandedVerboseMsgId] = useState<string | null>(null);
+  const [thinkingOpenMap, setThinkingOpenMap] = useState<Record<string, boolean>>({});
+
+  // LLM Model & Thinking Mode state
+  const [selectedModelId, setSelectedModelId] = useState<LlmModelOption['id']>(() => {
+    const saved = localStorage.getItem('luuhanh_llm_model_id');
+    return getLlmModelOption(saved).id;
+  });
+  const [thinkingEnabled, setThinkingEnabled] = useState<boolean>(() => {
+    return localStorage.getItem('luuhanh_thinking_enabled') === 'true';
+  });
+
+  // Slash Command autocomplete state
+  const [slashPaletteForced, setSlashPaletteForced] = useState(false);
+  const [slashActiveIdx, setSlashActiveIdx] = useState(0);
+  const inputTextareaRef = useRef<HTMLTextAreaElement>(null);
+
+  const selectedModel = getLlmModelOption(selectedModelId);
+
+  const handleSelectModel = (id: LlmModelOption['id']) => {
+    setSelectedModelId(id);
+    localStorage.setItem('luuhanh_llm_model_id', id);
+  };
+
+  const toggleThinkingMode = () => {
+    const nextVal = !thinkingEnabled;
+    setThinkingEnabled(nextVal);
+    localStorage.setItem('luuhanh_thinking_enabled', String(nextVal));
+  };
+
+  const toggleThinkingMsg = (msg: { id: string; isStreaming?: boolean }) => {
+    const currentlyOpen = msg.id in thinkingOpenMap ? thinkingOpenMap[msg.id] : !!msg.isStreaming;
+    setThinkingOpenMap((prev) => ({ ...prev, [msg.id]: !currentlyOpen }));
+  };
+
+  const isThinkingOpen = (msg: { id: string; isStreaming?: boolean }) =>
+    msg.id in thinkingOpenMap ? thinkingOpenMap[msg.id] : !!msg.isStreaming;
+
+  // Detect leading "/..." token while typing before space
+  const trimmedInput = inputQuery.trimStart();
+  const slashTokenMatch = trimmedInput.match(/^(\/[a-zA-Z0-9_-]*)$/);
+  const activeSlashCmd = SLASH_COMMANDS.find((c) => {
+    const lower = trimmedInput.toLowerCase();
+    return lower === c.command || lower.startsWith(`${c.command} `);
+  });
+  const filteredSlashCommands = slashTokenMatch
+    ? SLASH_COMMANDS.filter((c) => c.command.startsWith(slashTokenMatch[1].toLowerCase()))
+    : slashPaletteForced
+    ? SLASH_COMMANDS
+    : [];
+  const isSlashMenuOpen = filteredSlashCommands.length > 0 && (!!slashTokenMatch || slashPaletteForced);
+
+  const handlePickSlashCommand = (cmd: SlashCommandDef) => {
+    const nextText = slashTokenMatch
+      ? `${cmd.command} `
+      : inputQuery.trim()
+      ? `${cmd.command} ${inputQuery.trimStart()}`
+      : `${cmd.command} `;
+    setInputQuery(nextText);
+    setSlashPaletteForced(false);
+    setSlashActiveIdx(0);
+    requestAnimationFrame(() => {
+      const el = inputTextareaRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(nextText.length, nextText.length);
+      }
+    });
+  };
 
   // Right Panel / Branch states (Sub-thread for AI response)
   const [activeBranchMsgId, setActiveBranchMsgId] = useState<string | null>(null);
@@ -304,12 +384,33 @@ export const Assistant: React.FC = () => {
 
     branchAbortControllerRef.current = new AbortController();
 
+    const effectiveThinking = selectedModel.supportsNativeThinking && thinkingEnabled;
     const parentMsg = currentThread.messages.find(m => m.id === activeBranchMsgId);
     const contextPrompt = `[Ngữ cảnh phản hồi pháp lý: "${parentMsg?.content.substring(0, 300)}..."]\n\nCâu hỏi tiếp nối: ${query}`;
 
     await streamLegalAnswer(
       contextPrompt,
       {
+        onToolCalls: (toolCalls) => {
+          const currentMsg = currentThread.messages.find(m => m.id === activeBranchMsgId);
+          if (currentMsg?.branch) {
+            const updated = currentMsg.branch.messages.map(m =>
+              m.id === aiSubMsgId ? { ...m, toolCalls } : m
+            );
+            updateBranchMessages(currentThread.id, activeBranchMsgId, updated);
+            setCurrentThread({ ...currentThread });
+          }
+        },
+        onThinkingChunk: (thinkingContent) => {
+          const currentMsg = currentThread.messages.find(m => m.id === activeBranchMsgId);
+          if (currentMsg?.branch) {
+            const updated = currentMsg.branch.messages.map(m =>
+              m.id === aiSubMsgId ? { ...m, thinkingContent, isStreaming: true } : m
+            );
+            updateBranchMessages(currentThread.id, activeBranchMsgId, updated);
+            setCurrentThread({ ...currentThread });
+          }
+        },
         onChunk: (chunkText) => {
           const currentMsg = currentThread.messages.find(m => m.id === activeBranchMsgId);
           if (currentMsg?.branch) {
@@ -320,11 +421,20 @@ export const Assistant: React.FC = () => {
             setCurrentThread({ ...currentThread });
           }
         },
-        onComplete: (fullText) => {
+        onComplete: (fullText, _verbose, meta) => {
           const currentMsg = currentThread.messages.find(m => m.id === activeBranchMsgId);
           if (currentMsg?.branch) {
             const updated = currentMsg.branch.messages.map(m => 
-              m.id === aiSubMsgId ? { ...m, content: fullText, isStreaming: false } : m
+              m.id === aiSubMsgId
+                ? {
+                    ...m,
+                    content: fullText,
+                    isStreaming: false,
+                    thinkingContent: meta?.thinkingContent ?? m.thinkingContent,
+                    modelUsed: meta?.modelUsed,
+                    toolCalls: meta?.toolCalls ?? m.toolCalls,
+                  }
+                : m
             );
             updateBranchMessages(currentThread.id, activeBranchMsgId, updated);
             setCurrentThread({ ...currentThread });
@@ -344,7 +454,12 @@ export const Assistant: React.FC = () => {
           setIsBranchGenerating(false);
         }
       },
-      branchAbortControllerRef.current.signal
+      branchAbortControllerRef.current.signal,
+      {
+        llmProvider: selectedModel.provider,
+        llmModel: selectedModel.model,
+        thinking: effectiveThinking,
+      }
     );
   };
 
@@ -372,6 +487,7 @@ export const Assistant: React.FC = () => {
     if (!query || isGenerating || !currentThread) return;
 
     setInputQuery('');
+    setSlashPaletteForced(false);
     stickMainRef.current = true;
     const userMsg: ChatMessage = {
       id: 'msg-user-' + Date.now(),
@@ -404,9 +520,21 @@ export const Assistant: React.FC = () => {
     await streamLegalAnswer(
       query,
       {
+        onToolCalls: (toolCalls) => {
+          currentMessages = currentMessages.map(m =>
+            m.id === assistantMsgId ? { ...m, toolCalls } : m
+          );
+          setCurrentThread(prev => prev ? { ...prev, messages: [...currentMessages] } : null);
+        },
         onVerboseInfo: (info: VerboseRAGInfo) => {
           currentMessages = currentMessages.map(m => 
             m.id === assistantMsgId ? { ...m, verboseInfo: info } : m
+          );
+          setCurrentThread(prev => prev ? { ...prev, messages: [...currentMessages] } : null);
+        },
+        onThinkingChunk: (thinkingContent) => {
+          currentMessages = currentMessages.map(m =>
+            m.id === assistantMsgId ? { ...m, thinkingContent, isStreaming: true } : m
           );
           setCurrentThread(prev => prev ? { ...prev, messages: [...currentMessages] } : null);
         },
@@ -416,9 +544,19 @@ export const Assistant: React.FC = () => {
           );
           setCurrentThread(prev => prev ? { ...prev, messages: [...currentMessages] } : null);
         },
-        onComplete: (fullText, verboseInfo) => {
+        onComplete: (fullText, verboseInfo, meta) => {
           currentMessages = currentMessages.map(m => 
-            m.id === assistantMsgId ? { ...m, content: fullText, isStreaming: false, verboseInfo: verboseInfo || m.verboseInfo } : m
+            m.id === assistantMsgId
+              ? {
+                  ...m,
+                  content: fullText,
+                  isStreaming: false,
+                  verboseInfo: verboseInfo || m.verboseInfo,
+                  thinkingContent: meta?.thinkingContent ?? m.thinkingContent,
+                  modelUsed: meta?.modelUsed,
+                  toolCalls: meta?.toolCalls ?? m.toolCalls,
+                }
+              : m
           );
           if (currentThread) {
             updateThreadMessages(currentThread.id, currentMessages);
@@ -438,7 +576,12 @@ export const Assistant: React.FC = () => {
           setIsGenerating(false);
         }
       },
-      abortControllerRef.current.signal
+      abortControllerRef.current.signal,
+      {
+        llmProvider: selectedModel.provider,
+        llmModel: selectedModel.model,
+        thinking: selectedModel.supportsNativeThinking && thinkingEnabled,
+      }
     );
   };
 
@@ -966,11 +1109,91 @@ export const Assistant: React.FC = () => {
                     <p className="whitespace-pre-wrap">{msg.content}</p>
                   ) : (
                     <div className={msg.isStreaming && msg.content ? 'typing-cursor' : ''}>
+                      {/* TOOL CALLS / SLASH COMMAND RESULTS */}
+                      {msg.toolCalls && msg.toolCalls.length > 0 && (
+                        <div className="mb-3 space-y-2 rounded-xl border border-blue-200/70 dark:border-blue-900/60 bg-blue-50/50 dark:bg-blue-950/30 p-3 text-xs">
+                          {msg.toolCalls.map((tc, tcIdx) => (
+                            <div key={tcIdx} className="space-y-1.5">
+                              <div className="flex flex-wrap items-center gap-1.5 font-semibold text-[#2563EB]">
+                                <Globe className="size-3.5" />
+                                <span>{tc.label || tc.tool}</span>
+                                {tc.command && (
+                                  <span className="rounded bg-[#2563EB]/10 px-1.5 py-0.5 font-mono text-[11px]">
+                                    {tc.command}
+                                  </span>
+                                )}
+                                {tc.query && (
+                                  <span className="text-slate-500 dark:text-slate-400 font-normal truncate max-w-[260px]">
+                                    "{tc.query}"
+                                  </span>
+                                )}
+                              </div>
+                              {tc.results && tc.results.length > 0 ? (
+                                <div className="flex flex-wrap gap-1.5">
+                                  {tc.results.map((item, rIdx) => (
+                                    <a
+                                      key={rIdx}
+                                      href={item.url}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-[11px] text-slate-700 dark:text-slate-200 hover:border-[#2563EB] hover:text-[#2563EB] transition-colors max-w-[260px]"
+                                      title={item.snippet || item.url}
+                                    >
+                                      <span className="truncate">{item.title || item.url}</span>
+                                      <ExternalLink className="size-3 shrink-0 opacity-70" />
+                                    </a>
+                                  ))}
+                                </div>
+                              ) : (
+                                <p className="text-[11px] text-slate-500 italic">Không có kết quả trực tuyến trả về.</p>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* COLLAPSIBLE THINKING TRACE (LIVE DURING INFERENCE & AFTER COMPLETION) */}
+                      {msg.thinkingContent && (
+                        <div className="mb-3 rounded-xl border border-violet-200/80 dark:border-violet-900/60 bg-violet-50/50 dark:bg-violet-950/30">
+                          <button
+                            type="button"
+                            onClick={() => toggleThinkingMsg(msg)}
+                            className="flex w-full items-center justify-between px-3 py-2 text-xs font-semibold text-violet-700 dark:text-violet-300 cursor-pointer"
+                          >
+                            <span className="flex items-center gap-1.5">
+                              <Brain className={`size-3.5 ${msg.isStreaming && !msg.content ? 'animate-pulse' : ''}`} />
+                              <span>
+                                {msg.isStreaming && !msg.content
+                                  ? 'Đang suy nghĩ (Thinking)...'
+                                  : 'Quá trình suy nghĩ (Thinking)'}
+                              </span>
+                            </span>
+                            {isThinkingOpen(msg) ? (
+                              <ChevronDown className="size-3.5" />
+                            ) : (
+                              <ChevronRight className="size-3.5" />
+                            )}
+                          </button>
+                          {isThinkingOpen(msg) && (
+                            <div className="border-t border-violet-200/60 dark:border-violet-900/50 px-3 py-2.5 text-xs text-slate-600 dark:text-slate-300 whitespace-pre-wrap leading-relaxed max-h-64 overflow-y-auto">
+                              {msg.thinkingContent}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
                       {msg.content ? (
                         renderMarkdownContent(msg.content)
                       ) : (
                         /* DYNAMIC TYPING INDICATOR */
                         <Thinking_indicator className="text-sm" />
+                      )}
+
+                      {msg.modelUsed && !msg.isStreaming && (
+                        <div className="mt-2 flex items-center gap-1.5 text-[11px] font-mono text-slate-400">
+                          <Cpu className="size-3" />
+                          <span>{msg.modelUsed}</span>
+                        </div>
                       )}
 
                       {/* VERBOSE DEVELOPER MODE ACCORDION */}
@@ -1198,64 +1421,243 @@ export const Assistant: React.FC = () => {
           <div ref={messagesEndRef} />
         </div>
 
-        {/* INPUT FORM CONTAINER WITH THEME HARMONIZATION */}
+        {/* INPUT FORM CONTAINER WITH MODEL SELECTOR, THINKING MODE & SLASH COMMANDS */}
         <div className={`border-t p-4 md:px-6 transition-colors ${
           isDark ? 'border-slate-800 bg-slate-900' : 'border-slate-200 bg-white'
         }`}>
-          <div className="mx-auto max-w-4xl">
+          <div className="relative mx-auto max-w-4xl">
+            {/* SLASH COMMAND AUTOCOMPLETE PALETTE */}
+            {isSlashMenuOpen && (
+              <div
+                className={`absolute bottom-full left-0 right-0 mb-2 z-40 rounded-2xl border shadow-2xl overflow-hidden ${
+                  isDark
+                    ? 'border-slate-700 bg-slate-900 text-white'
+                    : 'border-slate-200 bg-white text-[#0F172A]'
+                }`}
+              >
+                <div className={`flex items-center justify-between px-3.5 py-2 border-b text-xs font-semibold ${
+                  isDark ? 'border-slate-800 bg-slate-950/60 text-slate-300' : 'border-slate-100 bg-slate-50 text-slate-600'
+                }`}>
+                  <span className="flex items-center gap-1.5">
+                    <Wrench className="size-3.5 text-[#2563EB]" />
+                    <span>Lệnh Function Calling & Tra cứu Trực tuyến (Slash Commands)</span>
+                  </span>
+                  <span className="text-[11px] font-normal text-slate-400">↑↓ chọn · Enter/Tab chèn · Esc đóng</span>
+                </div>
+                <div className="max-h-64 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                  {filteredSlashCommands.map((cmd, idx) => {
+                    const active = idx === (slashActiveIdx % filteredSlashCommands.length);
+                    return (
+                      <button
+                        key={cmd.command}
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          handlePickSlashCommand(cmd);
+                        }}
+                        className={`flex w-full items-start justify-between gap-3 px-3.5 py-2.5 text-left transition-colors cursor-pointer ${
+                          active
+                            ? isDark
+                              ? 'bg-[#2563EB]/20'
+                              : 'bg-blue-50/90'
+                            : isDark
+                            ? 'hover:bg-slate-800/70'
+                            : 'hover:bg-slate-50'
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono text-xs font-bold text-[#2563EB]">{cmd.command}</span>
+                            <span className="text-xs font-semibold truncate">{cmd.title}</span>
+                          </div>
+                          <p className={`mt-0.5 text-xs truncate ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                            {cmd.description} · VD: <span className="font-mono">{cmd.example}</span>
+                          </p>
+                        </div>
+                        <span className={`shrink-0 rounded-md px-2 py-0.5 text-[11px] font-mono ${
+                          isDark ? 'bg-slate-800 text-slate-300' : 'bg-slate-100 text-slate-600'
+                        }`}>
+                          {cmd.badge}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             <form
               onSubmit={(e) => {
                 e.preventDefault();
                 handleSendPrompt();
               }}
-              className={`relative flex items-center rounded-xl border-2 p-2 transition-all shadow-xs ${
+              className={`relative flex flex-col rounded-xl border-2 transition-all shadow-xs ${
                 isDark 
                   ? 'bg-slate-800 border-slate-700 text-white focus-within:border-[#2563EB]' 
                   : 'bg-white border-slate-300 text-[#0F172A] focus-within:border-[#2563EB] focus-within:ring-2 focus-within:ring-[#2563EB]/20'
               }`}
             >
+              {activeSlashCmd && (
+                <div className={`flex items-center justify-between px-3.5 pt-2 text-xs ${
+                  isDark ? 'text-blue-300' : 'text-[#2563EB]'
+                }`}>
+                  <span className="inline-flex items-center gap-1.5 rounded-md bg-[#2563EB]/10 px-2 py-0.5 font-medium">
+                    <Globe className="size-3" />
+                    <span>{activeSlashCmd.command}</span>
+                    <span className="opacity-75">· {activeSlashCmd.title}</span>
+                  </span>
+                </div>
+              )}
+
               <textarea
+                ref={inputTextareaRef}
                 value={inputQuery}
-                onChange={(e) => setInputQuery(e.target.value)}
+                onChange={(e) => {
+                  setInputQuery(e.target.value);
+                  setSlashActiveIdx(0);
+                  if (!e.target.value.startsWith('/')) {
+                    setSlashPaletteForced(false);
+                  }
+                }}
                 onKeyDown={(e) => {
+                  if (isSlashMenuOpen && filteredSlashCommands.length > 0) {
+                    if (e.key === 'ArrowDown') {
+                      e.preventDefault();
+                      setSlashActiveIdx((prev) => (prev + 1) % filteredSlashCommands.length);
+                      return;
+                    }
+                    if (e.key === 'ArrowUp') {
+                      e.preventDefault();
+                      setSlashActiveIdx((prev) => (prev - 1 + filteredSlashCommands.length) % filteredSlashCommands.length);
+                      return;
+                    }
+                    if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && slashTokenMatch)) {
+                      e.preventDefault();
+                      handlePickSlashCommand(
+                        filteredSlashCommands[slashActiveIdx % filteredSlashCommands.length]
+                      );
+                      return;
+                    }
+                    if (e.key === 'Escape') {
+                      e.preventDefault();
+                      setSlashPaletteForced(false);
+                      return;
+                    }
+                  }
                   if (e.key === 'Enter' && !e.shiftKey) {
                     e.preventDefault();
                     handleSendPrompt();
                   }
                 }}
-                placeholder="Nhập tình huống hoặc câu hỏi pháp lý của bạn... (Ấn Enter để gửi)"
-                rows={1}
-                className="flex-1 resize-none bg-transparent px-3 py-2 text-base placeholder-slate-400 focus:outline-none max-h-32"
+                placeholder="Nhập câu hỏi pháp lý hoặc gõ '/' để gọi công cụ (/vbpl, /thuvien, /websearch)..."
+                rows={2}
+                className="w-full resize-none bg-transparent px-3.5 pt-2.5 pb-1.5 text-base placeholder-slate-400 focus:outline-none max-h-36"
               />
 
-              <div className="flex items-center gap-2">
-                {isGenerating ? (
-                  <Button
+              {/* INPUT BOTTOM TOOLBAR: MODEL SELECTOR, THINKING BUTTON, SLASH COMMAND, SEND */}
+              <div className={`flex flex-wrap items-center justify-between gap-2 border-t px-2.5 py-2 ${
+                isDark ? 'border-slate-700/80' : 'border-slate-100'
+              }`}>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {/* Model Selector */}
+                  <label className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-xs font-medium transition-colors ${
+                    isDark
+                      ? 'border-slate-700 bg-slate-900 text-slate-200 hover:border-slate-600'
+                      : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-slate-300'
+                  }`}>
+                    <Cpu className="size-3.5 text-[#2563EB] shrink-0" />
+                    <select
+                      aria-label="Chọn mô hình AI"
+                      value={selectedModelId}
+                      onChange={(e) => handleSelectModel(e.target.value as LlmModelOption['id'])}
+                      className="bg-transparent text-xs font-medium focus:outline-none cursor-pointer pr-1"
+                    >
+                      {LLM_MODEL_OPTIONS.map((opt) => (
+                        <option
+                          key={opt.id}
+                          value={opt.id}
+                          className={isDark ? 'bg-slate-900 text-white' : 'bg-white text-[#0F172A]'}
+                        >
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  {/* Thinking Mode Toggle — Chỉ hiển thị khi chọn model Qwen3:4B */}
+                  {selectedModel.supportsNativeThinking && (
+                    <button
+                      type="button"
+                      onClick={toggleThinkingMode}
+                      aria-pressed={thinkingEnabled}
+                      title="Bật/tắt chế độ suy luận sâu (Thinking) cho Qwen3 4B"
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-all cursor-pointer ${
+                        thinkingEnabled
+                          ? 'border-[#2563EB] bg-[#2563EB]/15 text-[#2563EB] shadow-xs'
+                          : isDark
+                          ? 'border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-600'
+                          : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-slate-300'
+                      }`}
+                    >
+                      <Brain className="size-3.5" />
+                      <span>Thinking</span>
+                      <span className={`size-1.5 rounded-full ${thinkingEnabled ? 'bg-[#2563EB]' : 'bg-slate-400'}`} />
+                    </button>
+                  )}
+
+                  {/* Slash Command Trigger */}
+                  <button
                     type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={handleStopGeneration}
-                    className="text-red-600 border-red-200 hover:bg-red-50 text-xs"
+                    onClick={() => {
+                      setSlashPaletteForced((v) => !v);
+                      setSlashActiveIdx(0);
+                      inputTextareaRef.current?.focus();
+                    }}
+                    aria-pressed={isSlashMenuOpen}
+                    title="Mở danh sách Slash Command (/vbpl, /thuvien, /websearch...)"
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-semibold transition-all cursor-pointer ${
+                      isSlashMenuOpen
+                        ? 'border-[#2563EB] bg-[#2563EB]/15 text-[#2563EB]'
+                        : isDark
+                        ? 'border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-600'
+                        : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-slate-300'
+                    }`}
                   >
-                    <Square className="size-3.5 fill-red-600" />
-                    <span>Dừng</span>
-                  </Button>
-                ) : (
-                  <Button
-                    type="submit"
-                    variant="accent"
-                    size="sm"
-                    disabled={!inputQuery.trim()}
-                    className="gap-1.5 text-xs uppercase"
-                  >
-                    <span>Gửi</span>
-                    <Send className="size-3.5" />
-                  </Button>
-                )}
+                    <span className="font-mono font-bold text-[#2563EB]">/</span>
+                    <span className="hidden sm:inline">Tra cứu Web</span>
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  {isGenerating ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={handleStopGeneration}
+                      className="text-red-600 border-red-200 hover:bg-red-50 text-xs"
+                    >
+                      <Square className="size-3.5 fill-red-600" />
+                      <span>Dừng</span>
+                    </Button>
+                  ) : (
+                    <Button
+                      type="submit"
+                      variant="accent"
+                      size="sm"
+                      disabled={!inputQuery.trim()}
+                      className="gap-1.5 text-xs uppercase"
+                    >
+                      <span>Gửi</span>
+                      <Send className="size-3.5" />
+                    </Button>
+                  )}
+                </div>
               </div>
             </form>
             <p className="mt-2 text-center text-xs text-slate-400">
-              LƯU HÀNH AI Trợ lý Pháp lý · Dữ liệu phản hồi được xử lý trong phiên làm việc hiện tại
+              LƯU HÀNH AI Trợ lý Pháp lý · Model: <span className="font-medium text-slate-500">{selectedModel.shortLabel}</span>
+              {selectedModel.supportsNativeThinking && thinkingEnabled ? ' · Thinking ON' : ''} · Gõ <code className="font-mono">/</code> để gọi tra cứu văn bản & web
             </p>
           </div>
         </div>
@@ -1366,6 +1768,26 @@ export const Assistant: React.FC = () => {
                       <p className="whitespace-pre-wrap">{subMsg.content}</p>
                     ) : (
                       <div className={subMsg.isStreaming && subMsg.content ? 'typing-cursor' : ''}>
+                        {subMsg.thinkingContent && (
+                          <div className="mb-2 rounded-lg border border-violet-200/80 dark:border-violet-900/60 bg-violet-50/50 dark:bg-violet-950/30">
+                            <button
+                              type="button"
+                              onClick={() => toggleThinkingMsg(subMsg)}
+                              className="flex w-full items-center justify-between px-2.5 py-1.5 text-xs font-semibold text-violet-700 dark:text-violet-300 cursor-pointer"
+                            >
+                              <span className="flex items-center gap-1.5">
+                                <Brain className={`size-3 ${subMsg.isStreaming && !subMsg.content ? 'animate-pulse' : ''}`} />
+                                <span>{subMsg.isStreaming && !subMsg.content ? 'Đang suy nghĩ...' : 'Quá trình suy nghĩ'}</span>
+                              </span>
+                              {isThinkingOpen(subMsg) ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
+                            </button>
+                            {isThinkingOpen(subMsg) && (
+                              <div className="border-t border-violet-200/60 dark:border-violet-900/50 px-2.5 py-2 text-xs text-slate-600 dark:text-slate-300 whitespace-pre-wrap leading-relaxed max-h-48 overflow-y-auto">
+                                {subMsg.thinkingContent}
+                              </div>
+                            )}
+                          </div>
+                        )}
                         {subMsg.content ? (
                           renderMarkdownContent(subMsg.content)
                         ) : (

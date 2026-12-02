@@ -24,11 +24,20 @@ from datetime import date
 from typing import Dict, List, Literal, Optional, Union
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import StreamingResponse
 from loguru import logger
 from openai import APIConnectionError, APIError, APITimeoutError, BadRequestError, OpenAI
 from pydantic import BaseModel, Field
 
-from config.settings import LLM_API_KEY, LLM_BASE_URL, LLM_MODEL_NAME
+from config.settings import LLM_API_KEY, LLM_BASE_URL, LLM_MODEL_NAME, OLLAMA_HOST, OLLAMA_MODEL_NAME
+from src.retrieval.generator import split_thinking_tags
+
+try:
+    import ollama as ollama_sdk
+    _OLLAMA_AVAILABLE = True
+except ImportError:
+    ollama_sdk = None
+    _OLLAMA_AVAILABLE = False
 
 router = APIRouter()
 
@@ -79,6 +88,9 @@ class AssistRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     # Ô người dùng đang đứng — ưu tiên khi yêu cầu mơ hồ ("viết giúp mục này")
     focus_field: Optional[str] = Field(None, max_length=80)
+    llm_provider: Optional[Literal["lmstudio", "ollama"]] = None
+    llm_model: Optional[str] = Field(None, max_length=120)
+    thinking: bool = False
 
 
 class FieldEditOut(BaseModel):
@@ -96,6 +108,7 @@ class AssistResponse(BaseModel):
     edits: List[FieldEditOut]
     dropped: List[DroppedEdit] = []
     model: str
+    thinking: Optional[str] = None
 
 
 class StatusResponse(BaseModel):
@@ -422,19 +435,131 @@ def _fallback_reply(req: AssistRequest, edits: List[FieldEditOut]) -> str:
     return "Tôi đã điền: " + ", ".join(labels.get(e.field, e.field) for e in edits) + "."
 
 
-def _complete(client: OpenAI, base: dict) -> tuple[Optional[dict], str]:
-    """Gọi LLM, trả (JSON đã đọc hoặc None, nội dung thô)"""
+def _resolve_drafting_backend(
+    llm_provider: Optional[str] = None,
+    llm_model: Optional[str] = None,
+) -> tuple[str, str]:
+    provider = (llm_provider or "lmstudio").strip().lower()
+    if provider == "ollama":
+        return "ollama", (llm_model or OLLAMA_MODEL_NAME).strip()
+    return "lmstudio", (llm_model or DRAFTING_MODEL).strip()
+
+
+def _complete_lmstudio(
+    model: str,
+    messages: List[Dict[str, str]],
+    temperature: float,
+    max_tokens: int,
+    thinking: bool,
+) -> tuple[Optional[dict], str, Optional[str]]:
+    """Gọi LM Studio, trả (JSON đã đọc hoặc None, nội dung thô đã tách think, thinking)."""
+    client = _get_client()
+    req_messages = messages
+    if thinking:
+        req_messages = [
+            *messages[:-1],
+            {
+                "role": "system",
+                "content": "Nếu cần suy luận trước khi điền JSON, đặt phần suy nghĩ ngắn gọn trong thẻ <think>...</think> rồi mới xuất JSON.",
+            },
+            messages[-1],
+        ]
+    base = dict(
+        model=model,
+        messages=req_messages,
+        temperature=temperature,
+        max_tokens=max(max_tokens, 3072) if thinking else max_tokens,
+    )
     try:
         completion = client.chat.completions.create(**base, response_format=RESPONSE_SCHEMA)
     except BadRequestError as e:
         # Bản LM Studio/model không hỗ trợ json_schema → gọi lại không ràng buộc, tự tách JSON
         logger.warning(f"Drafting: structured output bị từ chối ({e}); thử lại không ràng buộc")
         completion = client.chat.completions.create(**base)
-    content = (completion.choices[0].message.content or "").strip()
+    raw = (completion.choices[0].message.content or "").strip()
+    think_text, content = split_thinking_tags(raw)
     try:
-        return _parse_json(content), content
+        return _parse_json(content), content, think_text
     except (ValueError, json.JSONDecodeError):
-        return None, content
+        return None, content, think_text
+
+
+def _complete_ollama(
+    model: str,
+    messages: List[Dict[str, str]],
+    temperature: float,
+    max_tokens: int,
+    thinking: bool,
+    on_thinking_delta=None,
+) -> tuple[Optional[dict], str, Optional[str]]:
+    """Gọi Ollama Local LLM (vd: qwen3:4b + Thinking), hỗ trợ stream thinking trực tiếp."""
+    if not _OLLAMA_AVAILABLE or ollama_sdk is None:
+        raise HTTPException(status_code=503, detail="Thư viện ollama chưa được cài đặt ở backend.")
+
+    client = ollama_sdk.Client(host=OLLAMA_HOST, timeout=DRAFTING_TIMEOUT)
+    options = {
+        "temperature": temperature,
+        "num_predict": max(max_tokens, 3072) if thinking else max_tokens,
+    }
+    schema = RESPONSE_SCHEMA["json_schema"]["schema"]
+
+    def _call(use_format: bool):
+        kwargs = dict(model=model, messages=messages, options=options, stream=on_thinking_delta is not None)
+        if use_format:
+            kwargs["format"] = schema
+        try:
+            return client.chat(**kwargs, think=thinking)
+        except TypeError:
+            return client.chat(**kwargs)
+
+    try:
+        resp = _call(use_format=True)
+    except Exception as e:
+        logger.warning(f"Drafting (Ollama): format schema bị từ chối ({e}); thử lại không format")
+        resp = _call(use_format=False)
+
+    if on_thinking_delta is not None:
+        thinking_parts: List[str] = []
+        content_parts: List[str] = []
+        for event in resp:
+            msg = getattr(event, "message", None) or (event.get("message") if isinstance(event, dict) else None)
+            if not msg:
+                continue
+            t_piece = getattr(msg, "thinking", None) if not isinstance(msg, dict) else msg.get("thinking")
+            if t_piece:
+                thinking_parts.append(t_piece)
+                if thinking:
+                    on_thinking_delta(t_piece)
+            c_piece = getattr(msg, "content", None) if not isinstance(msg, dict) else msg.get("content")
+            if c_piece:
+                content_parts.append(c_piece)
+        raw_content = "".join(content_parts).strip()
+        native_think = "".join(thinking_parts).strip()
+    else:
+        msg = getattr(resp, "message", None)
+        raw_content = (getattr(msg, "content", None) or "").strip() if msg else ""
+        native_think = (getattr(msg, "thinking", None) or "").strip() if msg else ""
+
+    inline_think, content = split_thinking_tags(raw_content)
+    combined_think = native_think or inline_think or None
+    try:
+        return _parse_json(content), content, combined_think
+    except (ValueError, json.JSONDecodeError):
+        return None, content, combined_think
+
+
+def _run_completion(
+    provider: str,
+    model: str,
+    messages: List[Dict[str, str]],
+    temperature: float,
+    max_tokens: int,
+    thinking: bool,
+    on_thinking_delta=None,
+) -> tuple[Optional[dict], str, Optional[str]]:
+    if provider == "ollama":
+        return _complete_ollama(model, messages, temperature, max_tokens, thinking, on_thinking_delta=on_thinking_delta)
+    return _complete_lmstudio(model, messages, temperature, max_tokens, thinking)
 
 
 def _has_garbled(req: AssistRequest, data: dict) -> bool:
@@ -448,50 +573,166 @@ def _has_garbled(req: AssistRequest, data: dict) -> bool:
 
 
 @router.get("/drafting/status", response_model=StatusResponse)
-def drafting_status():
-    """Kiểm tra nhanh LLM có đang chạy không — frontend dùng để bật/tắt khung trợ lý"""
+def drafting_status(
+    llm_provider: Optional[Literal["lmstudio", "ollama"]] = None,
+    llm_model: Optional[str] = None,
+):
+    """Kiểm tra nhanh LLM (LM Studio hoặc Ollama) có đang chạy không."""
+    provider, target_model = _resolve_drafting_backend(llm_provider, llm_model)
+    if provider == "ollama":
+        if not _OLLAMA_AVAILABLE or ollama_sdk is None:
+            return StatusResponse(available=False, model=target_model, detail="Chưa cài thư viện ollama")
+        try:
+            client = ollama_sdk.Client(host=OLLAMA_HOST, timeout=3.0)
+            listed = client.list()
+            raw_models = getattr(listed, "models", None) or (listed.get("models") if isinstance(listed, dict) else []) or []
+            names = [getattr(m, "model", None) or (m.get("model") if isinstance(m, dict) else "") for m in raw_models]
+            has_model = any(target_model in (n or "") for n in names)
+            return StatusResponse(
+                available=True,
+                model=target_model,
+                detail=None if has_model else f"Chưa tìm thấy {target_model} trong Ollama (chạy: ollama pull {target_model})",
+            )
+        except Exception as e:  # noqa: BLE001
+            return StatusResponse(available=False, model=target_model, detail=type(e).__name__)
+
     try:
         client = _get_client().with_options(timeout=3.0)
         models = [m.id for m in client.models.list().data]
-        return StatusResponse(available=True, model=DRAFTING_MODEL, detail=None if DRAFTING_MODEL in models else "Model chưa được nạp, LM Studio sẽ tự nạp ở lần gọi đầu")
+        return StatusResponse(
+            available=True,
+            model=target_model,
+            detail=None if target_model in models else "Model chưa được nạp, LM Studio sẽ tự nạp ở lần gọi đầu",
+        )
     except Exception as e:  # noqa: BLE001 — mọi lỗi đều nghĩa là "chưa dùng được"
-        return StatusResponse(available=False, model=DRAFTING_MODEL, detail=type(e).__name__)
+        return StatusResponse(available=False, model=target_model, detail=type(e).__name__)
+
+
+def _build_assist_response(
+    req: AssistRequest,
+    provider: str,
+    target_model: str,
+    data: Optional[dict],
+    content: str,
+    edits: List[FieldEditOut],
+    dropped: List[DroppedEdit],
+    thinking_text: Optional[str],
+) -> AssistResponse:
+    if not content:
+        raise HTTPException(status_code=502, detail="LLM không trả về nội dung (model suy luận có thể đã dùng hết token).")
+    if data is None:
+        logger.warning(f"Drafting: không đọc được JSON, trả nguyên văn | {content[:200]!r}")
+        return AssistResponse(
+            reply=_short(content, 1500),
+            edits=[],
+            dropped=[],
+            model=target_model,
+            thinking=thinking_text if req.thinking else None,
+        )
+
+    reply = _clean_reply(req, str(data.get("reply") or "").strip())
+    if not reply or _invented_number("text", reply, _known_digits(req)) or _garbled(reply, _known_text(req)) or _echoes(reply, req.message):
+        reply = _fallback_reply(req, edits)
+    logger.info(f"Drafting ({provider}/{target_model}): {req.template_title} | {len(edits)} ô sửa, {len(dropped)} ô bị loại")
+    return AssistResponse(
+        reply=reply,
+        edits=edits,
+        dropped=dropped,
+        model=target_model,
+        thinking=thinking_text if req.thinking else None,
+    )
+
+
+@router.post("/drafting/assist/stream")
+def drafting_assist_stream(req: AssistRequest):
+    """Stream thinking tokens trực tiếp trong lúc AI xử lý, rồi trả kết quả AssistResponse."""
+    import queue
+    import threading
+
+    def event_stream():
+        q: "queue.Queue[Optional[dict]]" = queue.Queue()
+
+        def worker():
+            messages = _build_messages(req)
+            provider, target_model = _resolve_drafting_backend(req.llm_provider, req.llm_model)
+            emit_think = lambda delta: q.put({"type": "thinking", "delta": delta})
+            try:
+                data, content, thinking_text = _run_completion(
+                    provider, target_model, messages, DRAFTING_TEMPERATURE, DRAFTING_MAX_TOKENS, req.thinking,
+                    on_thinking_delta=emit_think if provider == "ollama" else None,
+                )
+                edits, dropped = _validate(req, data.get("edits")) if data is not None else ([], [])
+                suspicious = lambda d: any(x.reason == GARBLED_REASON or x.reason.startswith("Có tên") for x in d)
+                if data is not None and (_has_garbled(req, data) or suspicious(dropped)):
+                    logger.warning("Drafting: kết quả có chữ vỡ/tên lạ, gọi lại với temperature 0")
+                    data2, content2, thinking2 = _run_completion(
+                        provider, target_model, messages, 0.0, DRAFTING_MAX_TOKENS, req.thinking,
+                        on_thinking_delta=emit_think if provider == "ollama" else None,
+                    )
+                    if data2 is not None:
+                        edits2, dropped2 = _validate(req, data2.get("edits"))
+                        if len(dropped2) <= len(dropped):
+                            data, content, edits, dropped, thinking_text = data2, content2, edits2, dropped2, thinking2
+                resp = _build_assist_response(req, provider, target_model, data, content, edits, dropped, thinking_text)
+                q.put({"type": "result", "data": resp.model_dump()})
+            except HTTPException as e:
+                q.put({"type": "error", "detail": str(e.detail)})
+            except (APIConnectionError, APITimeoutError) as e:
+                logger.error(f"Drafting stream: không kết nối được LLM ({LLM_BASE_URL}): {e}")
+                q.put({"type": "error", "detail": "Trợ lý AI chưa sẵn sàng (LM Studio chưa chạy hoặc quá thời gian chờ)."})
+            except APIError as e:
+                q.put({"type": "error", "detail": f"LLM báo lỗi: {e}"})
+            except Exception as e:
+                logger.error(f"Drafting stream ({provider}/{target_model}): {e}")
+                q.put({"type": "error", "detail": f"Không kết nối được {provider} ({target_model}): {e}"})
+            finally:
+                q.put(None)
+
+        threading.Thread(target=worker, daemon=True).start()
+        while True:
+            item = q.get()
+            if item is None:
+                break
+            yield f"data: {json.dumps(item, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.post("/drafting/assist", response_model=AssistResponse)
 def drafting_assist(req: AssistRequest):
     messages = _build_messages(req)
-    client = _get_client()
-    base = dict(model=DRAFTING_MODEL, messages=messages, temperature=DRAFTING_TEMPERATURE, max_tokens=DRAFTING_MAX_TOKENS)
+    provider, target_model = _resolve_drafting_backend(req.llm_provider, req.llm_model)
 
     try:
-        data, content = _complete(client, base)
+        data, content, thinking_text = _run_completion(
+            provider, target_model, messages, DRAFTING_TEMPERATURE, DRAFTING_MAX_TOKENS, req.thinking
+        )
         edits, dropped = _validate(req, data.get("edits")) if data is not None else ([], [])
         # Chữ vỡ / tên lạ → gọi lại một lần, lần này không ngẫu nhiên; giữ lượt ít ô bị loại hơn
         suspicious = lambda d: any(x.reason == GARBLED_REASON or x.reason.startswith("Có tên") for x in d)
         if data is not None and (_has_garbled(req, data) or suspicious(dropped)):
             logger.warning("Drafting: kết quả có chữ vỡ/tên lạ, gọi lại với temperature 0")
-            data2, content2 = _complete(client, {**base, "temperature": 0.0})
+            data2, content2, thinking2 = _run_completion(
+                provider, target_model, messages, 0.0, DRAFTING_MAX_TOKENS, req.thinking
+            )
             if data2 is not None:
                 edits2, dropped2 = _validate(req, data2.get("edits"))
                 if len(dropped2) <= len(dropped):
-                    data, content, edits, dropped = data2, content2, edits2, dropped2
+                    data, content, edits, dropped, thinking_text = data2, content2, edits2, dropped2, thinking2
+    except HTTPException:
+        raise
     except (APIConnectionError, APITimeoutError) as e:
         logger.error(f"Drafting: không kết nối được LLM ({LLM_BASE_URL}): {e}")
         raise HTTPException(status_code=503, detail="Trợ lý AI chưa sẵn sàng (LM Studio chưa chạy hoặc quá thời gian chờ).")
     except APIError as e:
         logger.error(f"Drafting: LLM lỗi: {e}")
         raise HTTPException(status_code=502, detail=f"LLM báo lỗi: {e}")
+    except Exception as e:
+        logger.error(f"Drafting ({provider}/{target_model}): lỗi kết nối/xử lý: {e}")
+        raise HTTPException(status_code=503, detail=f"Không kết nối được {provider} ({target_model}): {e}")
 
-    if not content:
-        raise HTTPException(status_code=502, detail="LLM không trả về nội dung (model suy luận có thể đã dùng hết token).")
-    if data is None:
-        # Không ra JSON: vẫn trả lời người dùng, chỉ là không sửa ô nào
-        logger.warning(f"Drafting: không đọc được JSON, trả nguyên văn | {content[:200]!r}")
-        return AssistResponse(reply=_short(content, 1500), edits=[], dropped=[], model=DRAFTING_MODEL)
-
-    reply = _clean_reply(req, str(data.get("reply") or "").strip())
-    if not reply or _invented_number("text", reply, _known_digits(req)) or _garbled(reply, _known_text(req)) or _echoes(reply, req.message):
-        reply = _fallback_reply(req, edits)
-    logger.info(f"Drafting: {req.template_title} | {len(edits)} ô sửa, {len(dropped)} ô bị loại")
-    return AssistResponse(reply=reply, edits=edits, dropped=dropped, model=DRAFTING_MODEL)
+    return _build_assist_response(req, provider, target_model, data, content, edits, dropped, thinking_text)

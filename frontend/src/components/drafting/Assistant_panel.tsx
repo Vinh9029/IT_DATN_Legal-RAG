@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowUp, CornerUpLeft, RefreshCw, Redo2, Square, Trash2, Undo2, X } from 'lucide-react';
+import { ArrowUp, Brain, ChevronDown, ChevronRight, CornerUpLeft, Cpu, RefreshCw, Redo2, Square, Trash2, Undo2, X } from 'lucide-react';
 import { cn } from '@/components/ui/button';
 import { Autosize_textarea } from '@/components/community/Autosize_textarea';
 import { Thinking_indicator } from '@/components/Thinking_indicator';
@@ -7,6 +7,7 @@ import type { AssistantStatus } from '@/lib/drafting/ai-service';
 import type { ChatMessage, DraftTemplate, FieldEdit, FieldValue, FieldValues } from '@/lib/drafting/types';
 import { editStatus, type EditStatus } from '@/lib/drafting/use-draft-state';
 import { inlineText } from '@/lib/drafting/document';
+import { LLM_MODEL_OPTIONS, getLlmModelOption, type LlmModelOption } from '@/lib/llm-options';
 
 // Khung trò chuyện với trợ lý soạn thảo. AI sửa thẳng vào biểu mẫu; mỗi tin của AI kèm danh sách
 // ô đã đổi (cũ → mới) để người dùng hoàn tác / áp dụng lại từng ô hoặc cả lượt.
@@ -19,9 +20,14 @@ interface AssistantPanelProps {
   chat: ChatMessage[];
   status: AssistantStatus | null;
   pending: boolean;
+  streamingThinking?: string;
   activeField: string | null;
   /** Nội dung đặt sẵn vào ô nhập (vd. bấm "Nhờ AI viết mục này") */
   prefill: { text: string; nonce: number } | null;
+  modelId: LlmModelOption['id'];
+  thinking: boolean;
+  onChangeModel: (id: LlmModelOption['id']) => void;
+  onToggleThinking: () => void;
   onSend: (text: string) => void;
   onStop: () => void;
   onRevert: (messageId: string, fields?: string[]) => void;
@@ -53,8 +59,13 @@ export const Assistant_panel: React.FC<AssistantPanelProps> = ({
   chat,
   status,
   pending,
+  streamingThinking,
   activeField,
   prefill,
+  modelId,
+  thinking,
+  onChangeModel,
+  onToggleThinking,
   onSend,
   onStop,
   onRevert,
@@ -67,10 +78,12 @@ export const Assistant_panel: React.FC<AssistantPanelProps> = ({
 }) => {
   const [input, setInput] = useState('');
   const [confirmClear, setConfirmClear] = useState(false);
+  const [liveThinkOpen, setLiveThinkOpen] = useState(true);
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const available = !!status?.available;
   const focus = template.fields.find((f) => f.id === activeField);
+  const selectedModel = getLlmModelOption(modelId);
 
   // Nội dung đặt sẵn mới → thay vào ô nhập (điều chỉnh state ngay khi render, không qua effect)
   const [seenPrefill, setSeenPrefill] = useState(prefill);
@@ -108,9 +121,11 @@ export const Assistant_panel: React.FC<AssistantPanelProps> = ({
       <div className="flex h-14 shrink-0 items-center gap-2 border-b border-slate-200 px-4">
         <div className="min-w-0 flex-1">
           <p className="font-display text-sm uppercase leading-none">Trợ lý soạn thảo</p>
-          <p className="mt-1 flex items-center gap-1.5 text-xs text-slate-500">
-            <span className={cn('size-1.5 rounded-full', status === null ? 'animate-pulse bg-slate-300' : available ? 'bg-emerald-500' : 'bg-slate-300')} />
-            {status === null ? 'Đang kiểm tra…' : available ? 'Sẵn sàng' : 'Chưa kết nối'}
+          <p className="mt-1 flex items-center gap-1.5 text-xs text-slate-500 truncate">
+            <span className={cn('size-1.5 shrink-0 rounded-full', status === null ? 'animate-pulse bg-slate-300' : available ? 'bg-emerald-500' : 'bg-slate-300')} />
+            <span className="truncate">
+              {status === null ? 'Đang kiểm tra…' : available ? 'Sẵn sàng' : 'Chưa kết nối'} · {selectedModel.shortLabel}
+            </span>
           </p>
         </div>
         {chat.length > 0 &&
@@ -177,14 +192,44 @@ export const Assistant_panel: React.FC<AssistantPanelProps> = ({
           ),
         )}
 
-        {pending && <Thinking_indicator phrases={THINKING} interval={2600} className="text-sm" />}
+        {pending && (
+          <div className="space-y-2">
+            {streamingThinking && (
+              <div className="rounded-xl border border-violet-200/80 bg-violet-50/60">
+                <button
+                  type="button"
+                  onClick={() => setLiveThinkOpen((o) => !o)}
+                  className="flex w-full items-center justify-between px-3 py-1.5 text-xs font-semibold text-violet-700 cursor-pointer"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <Brain className="size-3.5 animate-pulse" />
+                    <span>Đang suy nghĩ (Thinking)...</span>
+                  </span>
+                  {liveThinkOpen ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
+                </button>
+                {liveThinkOpen && (
+                  <div className="max-h-52 overflow-y-auto border-t border-violet-200/60 px-3 py-2 text-xs leading-relaxed text-slate-600 whitespace-pre-wrap">
+                    {streamingThinking}
+                  </div>
+                )}
+              </div>
+            )}
+            <Thinking_indicator phrases={THINKING} interval={2600} className="text-sm" />
+          </div>
+        )}
       </div>
 
       {/* Ô nhập */}
-      <div className="shrink-0 border-t border-slate-200 p-3">
+      <div className="shrink-0 border-t border-slate-200 p-3 space-y-2">
         {!available && status !== null ? (
-          <div className="dp-fade rounded-xl bg-slate-50 px-4 py-3 text-sm text-slate-600">
-            <p>Trợ lý cần backend và LM Studio đang chạy. Bạn vẫn điền và xuất văn bản bình thường.</p>
+          <div className="dp-fade rounded-xl bg-slate-50 px-3.5 py-3 text-sm text-slate-600">
+            <p>
+              Trợ lý cần backend và <span className="font-semibold text-[#0F172A]">{selectedModel.engineTag}</span> đang chạy
+              {selectedModel.provider === 'ollama' ? ' (model qwen3:4b)' : ''}. Bạn vẫn điền và xuất văn bản bình thường.
+            </p>
+            {status.detail && (
+              <p className="mt-1 text-xs text-slate-500">{status.detail}</p>
+            )}
             <button type="button" onClick={onRecheck} className="mt-2 inline-flex items-center gap-1.5 font-semibold text-[#2563EB] hover:text-[#1D4ED8] cursor-pointer">
               <RefreshCw className="size-3.5" />
               Kiểm tra lại
@@ -242,6 +287,43 @@ export const Assistant_panel: React.FC<AssistantPanelProps> = ({
             </div>
           </>
         )}
+
+        {/* Thanh chọn Model & chế độ Thinking (luôn hiển thị để chuyển nhanh giữa LM Studio và Ollama) */}
+        <div className="flex items-center justify-between gap-2 pt-0.5">
+          <label className="inline-flex min-w-0 flex-1 items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs text-slate-700 hover:border-slate-300">
+            <Cpu className="size-3.5 shrink-0 text-[#2563EB]" />
+            <select
+              aria-label="Chọn mô hình AI soạn thảo"
+              value={modelId}
+              onChange={(e) => onChangeModel(e.target.value as LlmModelOption['id'])}
+              className="w-full truncate bg-transparent text-xs font-medium focus:outline-none cursor-pointer"
+            >
+              {LLM_MODEL_OPTIONS.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          {selectedModel.supportsNativeThinking && (
+            <button
+              type="button"
+              onClick={onToggleThinking}
+              aria-pressed={thinking}
+              title="Bật/tắt chế độ suy luận Thinking cho Qwen3 4B"
+              className={cn(
+                'inline-flex shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-xs font-semibold transition-all cursor-pointer',
+                thinking
+                  ? 'border-[#2563EB] bg-[#2563EB]/10 text-[#2563EB]'
+                  : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-slate-300',
+              )}
+            >
+              <Brain className="size-3.5" />
+              <span>Thinking</span>
+            </button>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -257,6 +339,7 @@ const Assistant_message: React.FC<{
   onReapply: AssistantPanelProps['onReapply'];
   onSelectField: AssistantPanelProps['onSelectField'];
 }> = ({ message, template, values, onRevert, onReapply, onSelectField }) => {
+  const [thinkOpen, setThinkOpen] = useState(false);
   const edits = message.edits ?? [];
   const statuses = edits.map((e) => editStatus(e, values));
   const anyApplied = statuses.includes('applied');
@@ -265,6 +348,26 @@ const Assistant_message: React.FC<{
 
   return (
     <div className="community-rise">
+      {message.thinking && (
+        <div className="mb-2 rounded-xl border border-violet-200/80 bg-violet-50/60">
+          <button
+            type="button"
+            onClick={() => setThinkOpen((o) => !o)}
+            className="flex w-full items-center justify-between px-3 py-1.5 text-xs font-semibold text-violet-700 cursor-pointer"
+          >
+            <span className="flex items-center gap-1.5">
+              <Brain className="size-3.5" />
+              <span>Quá trình suy nghĩ</span>
+            </span>
+            {thinkOpen ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
+          </button>
+          {thinkOpen && (
+            <div className="max-h-48 overflow-y-auto border-t border-violet-200/60 px-3 py-2 text-xs leading-relaxed text-slate-600 whitespace-pre-wrap">
+              {message.thinking}
+            </div>
+          )}
+        </div>
+      )}
       <p className={cn('whitespace-pre-wrap text-sm leading-relaxed', message.error ? 'text-red-600' : 'text-[#0F172A]')}>{message.content}</p>
 
       {edits.length > 0 && (

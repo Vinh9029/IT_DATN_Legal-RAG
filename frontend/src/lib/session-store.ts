@@ -27,12 +27,31 @@ export interface VerboseRAGInfo {
   };
 }
 
+export interface ToolCallResultItem {
+  title: string;
+  url: string;
+  snippet?: string;
+  error?: string;
+}
+
+export interface ToolCallInfo {
+  command?: string;
+  tool: string;
+  label?: string;
+  query?: string;
+  portal?: string;
+  results: ToolCallResultItem[];
+}
+
 export interface SubThreadItem {
   id: string;
   sender: 'user' | 'assistant';
   content: string;
   timestamp: string;
   isStreaming?: boolean;
+  thinkingContent?: string;
+  modelUsed?: string;
+  toolCalls?: ToolCallInfo[];
 }
 
 export interface MessageBranch {
@@ -52,6 +71,9 @@ export interface ChatMessage {
   isStreaming?: boolean;
   verboseInfo?: VerboseRAGInfo;
   branch?: MessageBranch;
+  thinkingContent?: string;
+  modelUsed?: string;
+  toolCalls?: ToolCallInfo[];
 }
 
 

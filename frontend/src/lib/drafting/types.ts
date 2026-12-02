@@ -141,6 +141,10 @@ export interface ChatMessage {
   dropped?: { field: string; reason: string }[];
   /** Ô người dùng đang đứng khi gửi tin */
   focus_field?: string;
+  /** Quá trình suy nghĩ của model (khi bật Thinking) */
+  thinking?: string;
+  /** Tên model đã sinh câu trả lời */
+  model?: string;
   error?: boolean;
 }
 

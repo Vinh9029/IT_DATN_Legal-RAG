@@ -46,10 +46,10 @@ Stage 2A: Dense Search              Stage 2B: Sparse Search (BM25)
                    │
                    ▼ Stage 4: Cross-Encoder Re-ranking
          BAAI/bge-reranker-large → Top 5–10 điều khoản
-                   │
-                   ▼ Stage 5: Generator (Fine-tuned Legal LLM) 🔜 Chưa làm
-         Input: [Evolved Query] + [Re-ranked Context]
-         Output: Issue → Rule → Application → Conclusion
+                   ▼
+                   ▼ Stage 5: Generator (Hybrid Local/Cloud LLM) ✅ Đã tích hợp
+         Input: [Evolved Query] + [Re-ranked Context] + [Web Tool Context (tùy chọn)]
+         Output: Issue → Rule → Application → Conclusion (+ Thinking stream cho Qwen3:4B)
 ```
 
 ---
@@ -62,17 +62,17 @@ Stage 2A: Dense Search              Stage 2B: Sparse Search (BM25)
 |---|---|---|
 | Preprocessing | Chuẩn hóa văn bản, tách từ | Underthesea / PyVi |
 | Chunking | Cắt theo **Điều/Khoản** (không cắt ngẫu nhiên) + giữ Metadata | Regex + custom parser |
-| Dense Index | Encode chunk → vector | `vinai/phobert-base-v2` hoặc `bkai-foundation-models/vietnamese-bi-encoder` |
-| Vector DB | Lưu trữ & tìm kiếm vector | Qdrant (port 6333) hoặc Milvus |
+| Dense Index | Encode chunk → vector | `bkai-foundation-models/vietnamese-bi-encoder` |
+| Vector DB | Lưu trữ & tìm kiếm vector | Qdrant Cloud / Qdrant Local (port 6333) hoặc Pinecone |
 | Sparse Index | Tìm kiếm số hiệu, tên luật chính xác | `rank_bm25.BM25Okapi` |
 
 **Metadata bắt buộc mỗi chunk:** `so_hieu`, `loai_van_ban`, `co_quan_ban_hanh`, `ngay_ban_hanh`, `tinh_trang`.
 
-### 2. Knowledge Graph — Neo4j [1, 7]
+### 2. Knowledge Graph — Neo4j (Local / Neo4j Aura) [1, 7]
 
-Nạp 1.03M quan hệ từ dataset. Cấu trúc:
-- **Nodes**: mỗi văn bản pháp luật (Luật, Nghị định, Thông tư, ...)
-- **Edges** (có hướng): `hướng_dẫn_thi_hành` · `sửa_đổi_bổ_sung` · `thay_thế_cho` · `dẫn_chiếu_đến`
+Nạp quan hệ hợp lệ từ dataset (`05_build_neo4j.py` + `neo4j_client.py` hỗ trợ TLS `certifi` cho `neo4j+s://` trên Windows). Cấu trúc:
+- **Nodes**: mỗi văn bản pháp luật (`:VanBan`)
+- **Edges** (có hướng): `HUONG_DAN_THI_HANH` · `SUA_DOI_BO_SUNG` · `THAY_THE_CHO` · `DAN_CHIEU_DEN`
 
 ### 3. Evol-Instruct → Routing Classifier [6] ✅
 
@@ -136,9 +136,18 @@ Toàn bộ pool tài liệu → **Cross-Encoder** tính độ liên quan sâu v�
 
 Mô hình đang dùng: `BAAI/bge-reranker-large` (qua `FlagEmbedding`).
 
-### Stage 5 — Generator IRAC [2, 3, 4, 5] 🔜 Chưa làm
+### Stage 0 — Slash Commands & Web Function Calling ✅
 
-Fine-tuned LLM nhận `[Evolved Query] + [Re-ranked Context]` → sinh câu trả lời:
+Module [`web_tools.py`](file:///d:/IT_DATN_Legal-RAG/backend/src/retrieval/web_tools.py) cho phép người dùng gọi trực tiếp các công cụ tra cứu trực tuyến ngay từ ô nhập chat thông qua slash command:
+- `/vbpl`, `/thuvien`, `/luatvn`, `/congbao`: tìm kiếm văn bản trên `vbpl.vn`, `thuvienphapluat.vn`, `luatvietnam.vn`, `congbao.chinhphu.vn`.
+- `/websearch`: tìm kiếm web pháp lý tổng hợp (DuckDuckGo HTML).
+- `/fetch <url>`: đọc và trích xuất nội dung trực tiếp từ URL công khai (có kiểm tra chống SSRF).
+- `/tools`: cho phép LLM tự chọn hàm trong `TOOL_DEFINITIONS` (Function Calling).
+- `/rag`: chỉ truy vấn Hybrid RAG + Neo4j nội bộ.
+
+### Stage 5 — Generator IRAC [2, 3, 4, 5] ✅
+
+[`generator.py`](file:///d:/IT_DATN_Legal-RAG/backend/src/retrieval/generator.py) nhận `[Evolved Query] + [Re-ranked Context]` (kèm ngữ cảnh web từ Stage 0 nếu có) → sinh câu trả lời theo khung IRAC:
 
 | Thành phần | Nội dung |
 |---|---|
@@ -147,8 +156,13 @@ Fine-tuned LLM nhận `[Evolved Query] + [Re-ranked Context]` → sinh câu tr�
 | **Application** | Lập luận áp dụng quy phạm vào tình tiết cụ thể |
 | **Conclusion** | Phán quyết, hướng giải quyết, lời khuyên pháp lý |
 
-> Hiện tại `llm_answer` trong `QueryResponse` trả về `null` — sẽ tích hợp sau Phase 3 Ablation Study.
-> LLM runtime đang dùng LM Studio (`LLM_MODEL_NAME` trong `backend/.env`).
+**Các LLM backend được hỗ trợ (chọn trực tiếp từ UI hoặc `backend/.env`):**
+- **LM Studio / OpenAI-compatible**: mặc định với `LLM_MODEL_NAME` (vd: `Qwen 2.5B Instruct`).
+- **Ollama Local LLM**: chạy `qwen3:4b` qua thư viện `ollama>=0.5.0` (`OLLAMA_HOST`, `OLLAMA_MODEL_NAME`), hỗ trợ **Thinking mode** (`think=True/False`) và stream nội dung suy nghĩ trực tiếp qua `POST /api/query/stream` (SSE).
+- **Google Gemini API**: ưu tiên khi `GEMINI_API_KEY` được cấu hình.
+
+> - Trợ lý Soạn thảo văn bản (`backend/src/api/routers/drafting.py`) và Pop-up Hỏi Đáp Nhanh (`backend/src/api/routers/quick_chat.py` — dùng cho `Floating_chatbot` tại `/` và `/thu-vien`) **chủ đích không dùng RAG** (LLM-only với System Prompt chuẩn chỉnh + ngữ cảnh tại chỗ) nhằm tối ưu tốc độ và tránh kéo theo Qdrant/BM25/Reranker vào RAM.
+> - Hệ thống Hybrid RAG 5 giai đoạn đầy đủ chỉ kích hoạt tại trang **Trợ lý AI chính thức (`/tro-ly`)** qua `/api/query` và `/api/query/stream`.
 
 ---
 

@@ -5,9 +5,14 @@ Xây dựng website thông tin pháp luật Việt Nam theo hướng **Editorial
 
 ## Trang chính `/`
 - Giữ bố cục biên tập đã chọn: thanh điều hướng, tiêu đề lớn “Pháp luật, đọc được rõ ràng.”, các lĩnh vực tư vấn, quy trình hỗ trợ, lưu ý pháp lý và chân trang tối giản.
-- Các nút “Mở trợ lý pháp lý” và “Hỏi trợ lý pháp lý” dẫn sang trang chatbot riêng thay vì nhúng khung chat trên trang chính.
+- `Hero_chat_demo` hiển thị hội thoại mẫu bằng `ReactMarkdown` sạch sẽ (không lộ dấu `*` / `**` thô) kèm `Status_badge`.
+- `Floating_chatbot` (nút nổi góc phải dưới) là Pop-up AI tương tác dùng System Prompt pháp lý chuẩn qua endpoint nhẹ `/api/quick-chat/stream` (`quick_chat.py`, **không gọi RAG pipeline**): cho phép nhập câu hỏi trực tiếp, xem FAQ nhanh, chọn model và nhận phản hồi streaming ngay tại trang chủ hoặc chuyển sang `/tro-ly` khi cần tra cứu RAG sâu.
 - Nội dung tập trung vào pháp luật Việt Nam, dùng ngôn ngữ rõ ràng và không đưa ra số liệu, giá hoặc thông tin luật sư chưa được cung cấp.
 - Tối ưu hiển thị cho máy tính và điện thoại, với chuyển động xuất hiện tiết chế và hỗ trợ chế độ giảm chuyển động.
+
+## Trang thư viện `/thu-vien` và Đọc văn bản `/thu-vien/:lawId`
+- Cho phép tra cứu văn bản, lọc theo lĩnh vực, tìm nhanh theo số Điều (`/`), sao chép trích dẫn và liên kết neo tới từng Điều (`#dieu-N`).
+- Tích hợp `Floating_chatbot` (`mode="library"`) ngay trên trang Thư viện và trang Đọc văn bản: khi bấm **"Hỏi trợ lý AI về Điều này"** tại một Điều luật hoặc **"Hỏi AI về văn bản này"**, pop-up mở ngay tại chỗ kèm ngữ cảnh Điều/văn bản vừa chọn và ô nhập INPUT trực tiếp, không ép điều hướng rời trang đang đọc.
 
 ## Trang trợ lý `/tro-ly/:threadId`
 - Tạo không gian chat riêng theo cùng hệ thống màu sắc và kiểu chữ Editorial Ink (hỗ trợ các giao diện Clean Slate, Dark Slate, Warm Ivory, Grid Pattern).
@@ -23,11 +28,20 @@ Xây dựng website thông tin pháp luật Việt Nam theo hướng **Editorial
 - Hiển thị rõ cảnh báo rằng nội dung chỉ mang tính tham khảo, không thay thế tư vấn chính thức của luật sư.
 - Tích hợp Modal Hồ sơ người dùng (Profile Modal) cho phép tải ảnh đại diện lên Supabase Storage và nút "Đăng xuất tài khoản" tiện lợi.
 
-## Trợ lý AI & Backend Hybrid RAG
-- Kết nối FastAPI Backend với kiến trúc Hybrid RAG: Dense Retrieval (Qdrant), Sparse Retrieval (BM25), Knowledge Graph Expansion (Neo4j) và Cross-Encoder Reranker (bge-reranker-large).
+## Trợ lý AI, Chọn Model & Backend Hybrid RAG
+- Kết nối FastAPI Backend với kiến trúc Hybrid RAG: Dense Retrieval (Qdrant Cloud / Local), Sparse Retrieval (BM25), Knowledge Graph Expansion (Neo4j Aura / Local) và Cross-Encoder Reranker (`bge-reranker-large`).
 - Stage 1 Query Evolution hỗ trợ viết lại câu hỏi theo chuẩn pháp lý trước khi tra cứu.
-- Hỗ trợ kết nối linh hoạt mô hình ngôn ngữ lớn cục bộ qua LM Studio / Ollama (ví dụ: `meta-llama-3.1-8b-instruct`, `Qwen2.5-VL-3B-Instruct-GGUF`) thông qua cấu hình `backend/.env`.
+- **Lựa chọn Model trên Input (đồng bộ giữa Trợ lý `/tro-ly`, `Draft_editor` / `Assistant_panel` và `Floating_chatbot`)**:
+  + `Qwen 2.5B Instruct (LM Studio)` — kết nối OpenAI-compatible qua `LLM_BASE_URL`.
+  + `Qwen3 4B (Ollama Local)` — chạy `qwen3:4b` qua `ollama` SDK (`OLLAMA_HOST`).
+- **Chế độ Thinking (chỉ hiển thị nút khi chọn `Qwen3:4B`)**: stream nội dung suy nghĩ trực tiếp qua SSE (`/api/query/stream` và `/api/drafting/assist/stream`) trong lúc AI inference, cho phép người dùng thu gọn/mở rộng (collapse/expand) theo thời gian thực.
+- **Slash Commands & Function Calling (`/vbpl`, `/thuvien`, `/luatvn`, `/congbao`, `/websearch`, `/fetch`, `/tools`, `/rag`)**: gõ `/` trong ô INPUT của trang Trợ lý để mở menu gợi ý lệnh tra cứu cổng văn bản pháp luật và web search.
 - Developer Verbose Mode: Cho phép mở xem chi tiết Top-K tài liệu pháp lý trích dẫn, điểm số rerank, số hiệu điều luật và thời gian thực thi từng giai đoạn của pipeline.
+
+## Trang Soạn thảo văn bản `/soan-thao` & `/soan-thao/:draftId` (`Drafting`, `Draft_editor` & `Assistant_panel`)
+- Cung cấp **15 biểu mẫu Dân sự & Tố tụng** thuộc 3 nhóm: *Tố tụng dân sự* (Đơn khởi kiện 23-DS, Đơn kháng cáo 54-DS, Bản tự khai, Đơn xin hoãn phiên tòa, Đơn xin xét xử vắng mặt, Đơn xin rút đơn khởi kiện, Đơn yêu cầu BPKCTT 01-DS, Đơn đề nghị thu thập chứng cứ), *Việc dân sự & Thi hành án* (Đơn yêu cầu thi hành án dân sự, Đơn thuận tình ly hôn 01-VDS), và *Giao dịch dân sự* (Giấy ủy quyền, Hợp đồng đặt cọc, Hợp đồng vay tiền, Hợp đồng thuê nhà ở, Biên bản thanh lý hợp đồng).
+- Trợ lý soạn thảo AI (`drafting.py`) **chủ đích không chạy RAG** (chỉ gọi LLM + JSON Schema trên ngữ cảnh biểu mẫu sẵn có + kiểm tra chống bịa số liệu/tên riêng) để giữ tốc độ phản hồi nhanh, chính xác và không làm nặng RAM bởi Qdrant/BM25/Reranker.
+- Hỗ trợ lịch sử hoàn tác/áp dụng lại (`undo`/`redo`), đồng bộ thanh chọn Model (`Qwen 2.5B · LM Studio` / `Qwen3 4B · Ollama`) và nút **Thinking** (chỉ hiển thị với `Qwen3:4B`) kèm khung suy nghĩ streaming trực tiếp ngay trong `Assistant_panel`.
 
 ## Giao diện và nền tảng kỹ thuật
 - Áp dụng chính xác bảng màu, Anton/Inter/JetBrains Mono, nhịp lưới, đường kẻ và nút nhấn của phương án Editorial Ink.
