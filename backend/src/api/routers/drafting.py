@@ -498,8 +498,10 @@ def _complete_ollama(
 
     client = ollama_sdk.Client(host=OLLAMA_HOST, timeout=DRAFTING_TIMEOUT)
     options = {
-        "temperature": temperature,
-        "num_predict": max(max_tokens, 3072) if thinking else max_tokens,
+        "temperature": max(temperature, 0.5) if thinking else temperature,
+        "top_p": 0.95 if thinking else 0.9,
+        "repeat_penalty": 1.1,
+        "num_predict": max(max_tokens, 4096) if thinking else max_tokens,
     }
     schema = RESPONSE_SCHEMA["json_schema"]["schema"]
 

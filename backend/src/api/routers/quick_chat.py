@@ -29,7 +29,7 @@ from config.settings import (
     OLLAMA_HOST,
     OLLAMA_MODEL_NAME,
 )
-from src.retrieval.generator import split_thinking_tags
+from src.retrieval.generator import ThinkStreamSplitter, find_loop_cut, split_thinking_tags
 
 try:
     import ollama as ollama_sdk
@@ -84,7 +84,14 @@ def _resolve_backend(provider: Optional[str], model: Optional[str]) -> tuple[str
 
 
 def _build_messages(req: QuickChatRequest) -> List[Dict[str, str]]:
-    messages: List[Dict[str, str]] = [{"role": "system", "content": QUICK_SYSTEM_PROMPT}]
+    sys_prompt = QUICK_SYSTEM_PROMPT
+    if req.thinking and req.llm_provider == "ollama":
+        sys_prompt += (
+            "\n\n## Quy tắc Thinking\n"
+            "Khi suy nghĩ nội bộ, hãy tư duy ngắn gọn bằng tiếng Việt (tối đa 5–8 câu), "
+            "không bàn luận ngôn ngữ của prompt, rồi trả lời chính thức bằng tiếng Việt."
+        )
+    messages: List[Dict[str, str]] = [{"role": "system", "content": sys_prompt}]
     if req.context_label or req.context_text:
         ctx_parts = []
         if req.context_label:
@@ -109,7 +116,7 @@ def quick_chat_stream(req: QuickChatRequest):
     """Stream phản hồi LLM dựa trên System Prompt chuẩn (không chạy RAG)."""
     provider, target_model = _resolve_backend(req.llm_provider, req.llm_model)
     messages = _build_messages(req)
-    token_budget = max(MAX_TOKENS, 2560) if req.thinking else min(MAX_TOKENS, 1200)
+    token_budget = max(MAX_TOKENS, 4096) if req.thinking else min(MAX_TOKENS, 1400)
 
     def event_stream():
         q: "queue.Queue[Optional[dict]]" = queue.Queue()
@@ -121,46 +128,90 @@ def quick_chat_stream(req: QuickChatRequest):
                         q.put({"type": "error", "detail": "Thư viện ollama chưa được cài đặt ở backend."})
                         return
                     client = ollama_sdk.Client(host=OLLAMA_HOST, timeout=90.0)
-                    options = {"temperature": ANSWER_TEMPERATURE, "num_predict": token_budget}
-                    try:
-                        stream = client.chat(
-                            model=target_model,
-                            messages=messages,
-                            stream=True,
-                            think=req.thinking,
-                            options=options,
-                        )
-                    except TypeError:
-                        stream = client.chat(
-                            model=target_model,
-                            messages=messages,
-                            stream=True,
-                            options=options,
-                        )
 
-                    thinking_parts: List[str] = []
-                    content_parts: List[str] = []
-                    for ev in stream:
-                        msg = getattr(ev, "message", None) or (ev.get("message") if isinstance(ev, dict) else None)
-                        if not msg:
-                            continue
-                        t_piece = getattr(msg, "thinking", None) if not isinstance(msg, dict) else msg.get("thinking")
-                        if t_piece:
-                            thinking_parts.append(t_piece)
-                            if req.thinking:
-                                q.put({"type": "thinking", "delta": t_piece})
-                        c_piece = getattr(msg, "content", None) if not isinstance(msg, dict) else msg.get("content")
-                        if c_piece:
-                            content_parts.append(c_piece)
-                            q.put({"type": "content", "delta": c_piece})
+                    def _run_ollama(use_thinking: bool) -> tuple[str, Optional[str]]:
+                        options = {
+                            "temperature": max(ANSWER_TEMPERATURE, 0.6) if use_thinking else max(ANSWER_TEMPERATURE, 0.25),
+                            "top_p": 0.95 if use_thinking else 0.9,
+                            "repeat_penalty": 1.1,
+                            "num_predict": token_budget,
+                        }
+                        try:
+                            stream = client.chat(
+                                model=target_model,
+                                messages=messages,
+                                stream=True,
+                                think=use_thinking,
+                                options=options,
+                            )
+                        except TypeError:
+                            stream = client.chat(
+                                model=target_model,
+                                messages=messages,
+                                stream=True,
+                                options=options,
+                            )
 
-                    raw = "".join(content_parts).strip()
-                    inline_think, clean_answer = split_thinking_tags(raw)
-                    final_think = "".join(thinking_parts).strip() or inline_think
+                        splitter = ThinkStreamSplitter()
+                        thinking_parts: List[str] = []
+                        content = ""
+                        think_aborted = False
+                        for ev in stream:
+                            msg = getattr(ev, "message", None) or (ev.get("message") if isinstance(ev, dict) else None)
+                            if not msg:
+                                continue
+                            t_piece = getattr(msg, "thinking", None) if not isinstance(msg, dict) else msg.get("thinking")
+                            if t_piece:
+                                thinking_parts.append(t_piece)
+                                if use_thinking:
+                                    q.put({"type": "thinking", "delta": t_piece})
+                                think_so_far = "".join(thinking_parts)
+                                if len(think_so_far) > 6000 or ("\n" in t_piece and find_loop_cut(think_so_far) is not None):
+                                    think_aborted = True
+                                    break
+                            c_piece = getattr(msg, "content", None) if not isinstance(msg, dict) else msg.get("content")
+                            if c_piece:
+                                for kind, delta_text in splitter.feed(c_piece):
+                                    if kind == "thinking":
+                                        thinking_parts.append(delta_text)
+                                        if use_thinking:
+                                            q.put({"type": "thinking", "delta": delta_text})
+                                    else:
+                                        content += delta_text
+                                        q.put({"type": "content", "delta": delta_text})
+                                        if "\n" in delta_text:
+                                            cut = find_loop_cut(content)
+                                            if cut is not None:
+                                                content = content[:cut]
+                                                break
+                                else:
+                                    continue
+                                break
+                        for kind, rem in splitter.flush():
+                            if kind == "thinking":
+                                thinking_parts.append(rem)
+                                if use_thinking:
+                                    q.put({"type": "thinking", "delta": rem})
+                            else:
+                                content += rem
+                                q.put({"type": "content", "delta": rem})
+
+                        cut = find_loop_cut(content)
+                        if cut is not None:
+                            content = content[:cut]
+                        inline_think, clean_answer = split_thinking_tags(content)
+                        final_think = "".join(thinking_parts).strip() or inline_think
+                        if think_aborted:
+                            clean_answer = ""
+                        return clean_answer, (final_think if use_thinking else None)
+
+                    clean_answer, final_think = _run_ollama(req.thinking)
+                    if not clean_answer and req.thinking:
+                        clean_answer, _ = _run_ollama(False)
                     q.put({
                         "type": "done",
                         "answer": clean_answer,
-                        "thinking_content": final_think if req.thinking else None,
+                        "thinking_content": final_think,
                         "model_used": f"ollama/{target_model}",
                     })
                     return
@@ -170,23 +221,58 @@ def quick_chat_stream(req: QuickChatRequest):
                 stream = client.chat.completions.create(
                     model=target_model,
                     messages=messages,
-                    temperature=ANSWER_TEMPERATURE,
+                    temperature=max(ANSWER_TEMPERATURE, 0.2),
                     max_tokens=token_budget,
+                    frequency_penalty=0.15,
                     stream=True,
                 )
-                content_parts = []
+                splitter = ThinkStreamSplitter()
+                thinking_parts: List[str] = []
+                content = ""
                 for chunk in stream:
                     delta = chunk.choices[0].delta if chunk.choices else None
-                    if delta and delta.content:
-                        content_parts.append(delta.content)
-                        q.put({"type": "content", "delta": delta.content})
+                    if not delta:
+                        continue
+                    r_piece = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
+                    if r_piece:
+                        thinking_parts.append(r_piece)
+                        if req.thinking:
+                            q.put({"type": "thinking", "delta": r_piece})
+                    if delta.content:
+                        for kind, delta_text in splitter.feed(delta.content):
+                            if kind == "thinking":
+                                thinking_parts.append(delta_text)
+                                if req.thinking:
+                                    q.put({"type": "thinking", "delta": delta_text})
+                            else:
+                                content += delta_text
+                                q.put({"type": "content", "delta": delta_text})
+                                if "\n" in delta_text:
+                                    cut = find_loop_cut(content)
+                                    if cut is not None:
+                                        content = content[:cut]
+                                        break
+                        else:
+                            continue
+                        break
+                for kind, rem in splitter.flush():
+                    if kind == "thinking":
+                        thinking_parts.append(rem)
+                        if req.thinking:
+                            q.put({"type": "thinking", "delta": rem})
+                    else:
+                        content += rem
+                        q.put({"type": "content", "delta": rem})
 
-                raw = "".join(content_parts).strip()
-                think_block, clean_answer = split_thinking_tags(raw)
+                cut = find_loop_cut(content)
+                if cut is not None:
+                    content = content[:cut]
+                inline_think, clean_answer = split_thinking_tags(content)
+                final_think = "".join(thinking_parts).strip() or inline_think
                 q.put({
                     "type": "done",
                     "answer": clean_answer,
-                    "thinking_content": think_block if req.thinking else None,
+                    "thinking_content": final_think if req.thinking else None,
                     "model_used": f"lmstudio/{target_model}",
                 })
             except (APIConnectionError, APITimeoutError) as e:

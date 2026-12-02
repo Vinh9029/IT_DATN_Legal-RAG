@@ -207,10 +207,12 @@ async function streamFromLMStudio(
         if (jsonStr === '[DONE]') continue;
         try {
           const parsed = JSON.parse(jsonStr);
-          const delta = parsed.choices?.[0]?.delta?.content;
+          const deltaObj = parsed.choices?.[0]?.delta;
+          const delta = deltaObj?.content;
           if (delta) {
             fullText += delta;
-            callbacks.onChunk(fullText);
+            const { clean } = splitThinkingClient(fullText);
+            if (clean) callbacks.onChunk(trimRepeatedBlocks(clean));
           }
         } catch {
           // ignore malformed JSON chunks
@@ -218,8 +220,10 @@ async function streamFromLMStudio(
       }
     }
 
-    if (fullText) {
-      callbacks.onComplete(trimRepeatedBlocks(fullText));
+    const { thinking, clean } = splitThinkingClient(fullText);
+    if (thinking) callbacks.onThinkingChunk?.(thinking);
+    if (clean) {
+      callbacks.onComplete(trimRepeatedBlocks(clean), undefined, thinking ? { thinkingContent: thinking } : undefined);
       return true;
     }
     return false;
@@ -237,6 +241,34 @@ const MIN_LOOP_PARAGRAPH_CHARS = 40;
  * Chi tinh la lap khi >= 2 doan dai lien tiep trung nguyen van va dung thu tu voi
  * mot khoi truoc do (cung logic voi find_loop_cut o backend/src/retrieval/generator.py).
  */
+export function splitThinkingClient(text: string): { thinking?: string; clean: string } {
+  if (!text) return { clean: '' };
+  const blocks: string[] = [];
+  let cleaned = text.replace(/<think>([\s\S]*?)<\/think>/gi, (_m, inner: string) => {
+    if (inner.trim()) blocks.push(inner.trim());
+    return '';
+  });
+  const closeIdx = cleaned.toLowerCase().indexOf('</think>');
+  if (closeIdx !== -1) {
+    const before = cleaned.slice(0, closeIdx).trim();
+    if (before) blocks.push(before);
+    cleaned = cleaned.slice(closeIdx + 8);
+  }
+  const openIdx = cleaned.toLowerCase().indexOf('<think>');
+  if (openIdx !== -1) {
+    const after = cleaned.slice(openIdx + 7).trim();
+    if (after) blocks.push(after);
+    cleaned = cleaned.slice(0, openIdx);
+  }
+  return {
+    thinking: blocks.length ? blocks.join('\n\n') : undefined,
+    clean: cleaned.trim(),
+  };
+}
+
+/**
+ * Cat khoi lap: model nho doi khi lap nguyen mot khoi den het max_tokens.
+ */
 export function trimRepeatedBlocks(text: string): string {
   const keys: string[] = [];
   const starts: number[] = [];
@@ -249,10 +281,18 @@ export function trimRepeatedBlocks(text: string): string {
     }
     pos += para.length + 1;
   }
-  for (let i = 1; i < keys.length - 1; i++) {
-    for (let j = 0; j < i; j++) {
-      if (keys[j] === keys[i] && keys[j + 1] === keys[i + 1]) {
-        return text.slice(0, starts[i]).trimEnd();
+  const counts = new Map<string, number>();
+  for (let i = 0; i < keys.length; i++) {
+    const c = (counts.get(keys[i]) ?? 0) + 1;
+    counts.set(keys[i], c);
+    if (c >= 3) {
+      return text.slice(0, starts[i]).trimEnd();
+    }
+    if (i >= 1 && i < keys.length - 1) {
+      for (let j = 0; j < i; j++) {
+        if (keys[j] === keys[i] && keys[j + 1] === keys[i + 1]) {
+          return text.slice(0, starts[i]).trimEnd();
+        }
       }
     }
   }
@@ -362,19 +402,30 @@ async function tryStreamFromBackend(
         callbacks.onThinkingChunk?.(thinkingAccum);
       } else if (ev.type === 'content' && ev.delta) {
         answerAccum += ev.delta;
-        callbacks.onChunk(trimRepeatedBlocks(answerAccum));
+        const parsed = splitThinkingClient(answerAccum);
+        if (parsed.thinking && !thinkingAccum) {
+          callbacks.onThinkingChunk?.(parsed.thinking);
+        }
+        if (parsed.clean) {
+          callbacks.onChunk(trimRepeatedBlocks(parsed.clean));
+        }
       } else if (ev.type === 'done') {
-        const finalText = trimRepeatedBlocks(ev.answer || answerAccum);
-        if (!finalText) return;
+        const parsed = splitThinkingClient(ev.answer || answerAccum);
+        const finalText = trimRepeatedBlocks(parsed.clean);
+        const finalThinking = ev.thinking_content || thinkingAccum || parsed.thinking || undefined;
         completed = true;
         if (typeof ev.time_taken === 'number') {
           verboseInfo = { ...verboseInfo, timeTaken: ev.time_taken };
         }
-        callbacks.onComplete(finalText, verboseInfo, {
-          thinkingContent: ev.thinking_content || thinkingAccum || undefined,
-          modelUsed: ev.model_used || undefined,
-          toolCalls: Array.isArray(ev.tool_calls) ? ev.tool_calls : toolCalls,
-        });
+        callbacks.onComplete(
+          finalText || '⚠️ Mô hình chưa sinh được câu trả lời hoàn chỉnh. Vui lòng thử lại hoặc tắt chế độ Thinking.',
+          verboseInfo,
+          {
+            thinkingContent: finalThinking,
+            modelUsed: ev.model_used || undefined,
+            toolCalls: Array.isArray(ev.tool_calls) ? ev.tool_calls : toolCalls,
+          },
+        );
       }
     };
 
@@ -560,16 +611,26 @@ export async function streamQuickChat(
             callbacks.onThinkingChunk?.(thinkingAccum);
           } else if (ev.type === 'content' && ev.delta) {
             answerAccum += ev.delta;
-            callbacks.onChunk(trimRepeatedBlocks(answerAccum));
-          } else if (ev.type === 'done') {
-            const finalText = trimRepeatedBlocks(ev.answer || answerAccum);
-            if (finalText) {
-              streamed = true;
-              callbacks.onComplete(finalText, undefined, {
-                thinkingContent: ev.thinking_content || thinkingAccum || undefined,
-                modelUsed: ev.model_used || undefined,
-              });
+            const parsed = splitThinkingClient(answerAccum);
+            if (parsed.thinking && !thinkingAccum) {
+              callbacks.onThinkingChunk?.(parsed.thinking);
             }
+            if (parsed.clean) {
+              callbacks.onChunk(trimRepeatedBlocks(parsed.clean));
+            }
+          } else if (ev.type === 'done') {
+            const parsed = splitThinkingClient(ev.answer || answerAccum);
+            const finalText = trimRepeatedBlocks(parsed.clean);
+            const finalThinking = ev.thinking_content || thinkingAccum || parsed.thinking || undefined;
+            streamed = true;
+            callbacks.onComplete(
+              finalText || '⚠️ Mô hình chưa sinh được câu trả lời hoàn chỉnh. Vui lòng thử lại.',
+              undefined,
+              {
+                thinkingContent: finalThinking,
+                modelUsed: ev.model_used || undefined,
+              },
+            );
           } else if (ev.type === 'error') {
             throw new Error(ev.detail || 'Khong ket noi duoc tro ly LLM.');
           }

@@ -163,12 +163,12 @@ export const Floating_chatbot: React.FC<FloatingChatbotProps> = ({
   };
 
   const toggleThinkingMsg = (msg: PopupMessage) => {
-    const open = msg.id in thinkingOpenMap ? thinkingOpenMap[msg.id] : !!msg.isStreaming;
+    const open = msg.id in thinkingOpenMap ? thinkingOpenMap[msg.id] : (!!msg.isStreaming && !msg.content);
     setThinkingOpenMap((prev) => ({ ...prev, [msg.id]: !open }));
   };
 
   const isThinkingOpen = (msg: PopupMessage) =>
-    msg.id in thinkingOpenMap ? thinkingOpenMap[msg.id] : !!msg.isStreaming;
+    msg.id in thinkingOpenMap ? thinkingOpenMap[msg.id] : (!!msg.isStreaming && !msg.content);
 
   const handleSend = async (overrideText?: string) => {
     const raw = (overrideText ?? input).trim();

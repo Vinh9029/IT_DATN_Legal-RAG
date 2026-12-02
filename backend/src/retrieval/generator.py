@@ -82,15 +82,18 @@ Dựa vào các điều khoản trong [CONTEXT], hãy trả lời câu hỏi tr�
 Trích dẫn chính xác số điều, khoản, điểm và tên văn bản pháp lý khi lập luận."""
 
 # Giới hạn ký tự mỗi chunk để tránh vượt context window
-MAX_CHUNK_CHARS = 2048
+MAX_CHUNK_CHARS = 8000
 # Số chunk tối đa đưa vào context (tránh quá dài)
-MAX_CONTEXT_CHUNKS= 10
+MAX_CONTEXT_CHUNKS= 20
 # Đoạn văn ngắn hơn mức này (gạch đầu dòng rỗng, tiêu đề) không tính khi dò lặp
-MIN_LOOP_PARAGRAPH_CHARS = 40
+MIN_LOOP_PARAGRAPH_CHARS = 70
 
 
 def split_thinking_tags(text: str) -> Tuple[Optional[str], str]:
-    """Tách nội dung trong thẻ <think>...</think> (nếu có) khỏi câu trả lời chính."""
+    """
+    Tách nội dung suy nghĩ trong <think>...</think> khỏi câu trả lời chính.
+    Xử lý cả trường hợp thẻ mở <think> bị cắt cụt hoặc chỉ có thẻ đóng </think>.
+    """
     if not text:
         return None, ""
     think_blocks: List[str] = []
@@ -102,6 +105,14 @@ def split_thinking_tags(text: str) -> Tuple[Optional[str], str]:
         return ""
 
     cleaned = re.sub(r"<think>(.*?)</think>", _collect, text, flags=re.DOTALL | re.IGNORECASE)
+
+    # Nếu chỉ có </think> (do chat template đã mở <think> sẵn)
+    if "</think>" in cleaned.lower():
+        parts = re.split(r"</think>", cleaned, maxsplit=1, flags=re.IGNORECASE)
+        if parts[0].strip():
+            think_blocks.append(parts[0].strip())
+        cleaned = parts[1] if len(parts) > 1 else ""
+
     # Trường hợp model cắt giữa chừng trước khi đóng </think>
     if "<think>" in cleaned.lower():
         parts = re.split(r"<think>", cleaned, maxsplit=1, flags=re.IGNORECASE)
@@ -113,12 +124,79 @@ def split_thinking_tags(text: str) -> Tuple[Optional[str], str]:
     return thinking, cleaned.strip()
 
 
+class ThinkStreamSplitter:
+    """
+    Bộ tách stream thời gian thực cho cặp thẻ <think>...</think>.
+    Đảm bảo phần suy nghĩ bên trong <think> không bao giờ lọt ra delta content.
+    """
+
+    def __init__(self) -> None:
+        self._in_think = False
+        self._buf = ""
+
+    def feed(self, chunk: str) -> List[Tuple[str, str]]:
+        """Nhận một đoạn text mới và trả về danh sách (kind, delta) với kind là 'thinking' | 'content'."""
+        if not chunk:
+            return []
+        self._buf += chunk
+        out: List[Tuple[str, str]] = []
+
+        while self._buf:
+            if not self._in_think:
+                idx = self._buf.lower().find("<think>")
+                if idx != -1:
+                    if idx > 0:
+                        out.append(("content", self._buf[:idx]))
+                    self._buf = self._buf[idx + 7 :]
+                    self._in_think = True
+                    continue
+                # Giữ lại tối đa 6 ký tự cuối nếu đang kết thúc bằng tiền tố của "<think>"
+                hold = 0
+                lower_tail = self._buf[-6:].lower()
+                for k in range(min(6, len(lower_tail)), 0, -1):
+                    if "<think>".startswith(lower_tail[-k:]):
+                        hold = k
+                        break
+                emit_len = len(self._buf) - hold
+                if emit_len > 0:
+                    out.append(("content", self._buf[:emit_len]))
+                    self._buf = self._buf[emit_len:]
+                break
+            else:
+                idx = self._buf.lower().find("</think>")
+                if idx != -1:
+                    if idx > 0:
+                        out.append(("thinking", self._buf[:idx]))
+                    self._buf = self._buf[idx + 8 :]
+                    self._in_think = False
+                    continue
+                hold = 0
+                lower_tail = self._buf[-7:].lower()
+                for k in range(min(7, len(lower_tail)), 0, -1):
+                    if "</think>".startswith(lower_tail[-k:]):
+                        hold = k
+                        break
+                emit_len = len(self._buf) - hold
+                if emit_len > 0:
+                    out.append(("thinking", self._buf[:emit_len]))
+                    self._buf = self._buf[emit_len:]
+                break
+
+        return out
+
+    def flush(self) -> List[Tuple[str, str]]:
+        if not self._buf:
+            return []
+        kind = "thinking" if self._in_think else "content"
+        rem = self._buf
+        self._buf = ""
+        return [(kind, rem)]
+
+
 def find_loop_cut(text: str) -> Optional[int]:
     """
-    Model nhỏ ở temperature thấp đôi khi lặp nguyên một khối đến hết max_tokens.
+    Model nhỏ đôi khi lặp nguyên một khối hoặc một câu dài đến hết max_tokens.
     Trả về vị trí bắt đầu khối lặp (để cắt), hoặc None nếu không lặp.
-    Chỉ tính là lặp khi >= 2 đoạn dài liên tiếp trùng nguyên văn và đúng thứ tự với
-    một khối trước đó — một tiêu đề lặp lại giữa các phần không bị coi là lặp.
     """
     keys: List[str] = []
     starts: List[int] = []
@@ -130,10 +208,15 @@ def find_loop_cut(text: str) -> Optional[int]:
             starts.append(pos)
         pos += len(para) + 1
 
-    for i in range(1, len(keys) - 1):
-        for j in range(i):
-            if keys[j] == keys[i] and keys[j + 1] == keys[i + 1]:
-                return starts[i]
+    counts: Dict[str, int] = {}
+    for i, key in enumerate(keys):
+        counts[key] = counts.get(key, 0) + 1
+        if counts[key] >= 3:
+            return starts[i]
+        if i >= 1 and i < len(keys) - 1:
+            for j in range(i):
+                if keys[j] == keys[i] and keys[j + 1] == keys[i + 1]:
+                    return starts[i]
     return None
 
 
@@ -301,10 +384,16 @@ class LegalGenerator:
         """
         user_content = self._build_user_prompt(query, chunks, extra_system_context=extra_system_context)
         sys_prompt = SYSTEM_PROMPT
-        if thinking and provider == "lmstudio":
+        if thinking and provider == "ollama":
+            sys_prompt += (
+                "\n\n## Quy tắc Thinking\n"
+                "Khi suy nghĩ nội bộ, hãy tư duy thật ngắn gọn bằng tiếng Việt (tối đa 5–8 câu), "
+                "không bàn luận lại ngôn ngữ của câu hỏi, rồi xuất câu trả lời chính thức bằng tiếng Việt."
+            )
+        elif thinking and provider == "lmstudio":
             sys_prompt += (
                 "\n\n## Chế độ Thinking\n"
-                "Hãy trình bày ngắn gọn bước suy luận IRAC bên trong cặp thẻ <think>...</think> "
+                "Hãy trình bày ngắn gọn bước suy luận IRAC bằng tiếng Việt bên trong cặp thẻ <think>...</think> "
                 "trước khi viết câu trả lời chính thức bên ngoài."
             )
 
@@ -393,28 +482,31 @@ class LegalGenerator:
             yield {"type": "done", "answer": None, "thinking": None, "provider": "ollama", "model": model}
             return
 
-        messages = self._build_messages(
-            query,
-            chunks,
-            include_history=True,
-            thinking=thinking,
-            extra_system_context=extra_system_context,
-            provider="ollama",
-        )
-        token_budget = max(self.max_tokens, 3072) if thinking else self.max_tokens
-        options = {
-            "temperature": self.temperature,
-            "num_predict": token_budget,
-        }
+        def _run_ollama_pass(use_thinking: bool) -> Iterator[Dict[str, Any]]:
+            messages = self._build_messages(
+                query,
+                chunks,
+                include_history=True,
+                thinking=use_thinking,
+                extra_system_context=extra_system_context,
+                provider="ollama",
+            )
+            # Qwen3 Thinking dễ bị lặp nếu temperature quá thấp (0.1); chuẩn khuyến nghị >= 0.6 + repeat_penalty
+            token_budget = max(self.max_tokens, 4096) if use_thinking else self.max_tokens
+            options = {
+                "temperature": max(self.temperature, 0.6) if use_thinking else max(self.temperature, 0.25),
+                "top_p": 0.95 if use_thinking else 0.9,
+                "repeat_penalty": 1.1,
+                "num_predict": token_budget,
+            }
 
-        try:
             client = ollama_sdk.Client(host=self._ollama_host)
             try:
                 stream = client.chat(
                     model=model,
                     messages=messages,
                     stream=True,
-                    think=thinking,
+                    think=use_thinking,
                     options=options,
                 )
             except TypeError:
@@ -425,8 +517,11 @@ class LegalGenerator:
                     options=options,
                 )
 
+            splitter = ThinkStreamSplitter()
             thinking_parts: List[str] = []
             content = ""
+            think_aborted = False
+
             for event in stream:
                 msg = getattr(event, "message", None) or (event.get("message") if isinstance(event, dict) else None)
                 if not msg:
@@ -434,18 +529,42 @@ class LegalGenerator:
                 t_piece = getattr(msg, "thinking", None) if not isinstance(msg, dict) else msg.get("thinking")
                 if t_piece:
                     thinking_parts.append(t_piece)
-                    if thinking:
+                    if use_thinking:
                         yield {"type": "thinking", "delta": t_piece}
+                    think_so_far = "".join(thinking_parts)
+                    if len(think_so_far) > 6500 or ("\n" in t_piece and find_loop_cut(think_so_far) is not None):
+                        logger.warning(f"Ollama ({model}): Thinking quá dài hoặc bị lặp → dừng Thinking và chuyển sang trả lời trực tiếp.")
+                        think_aborted = True
+                        break
+
                 c_piece = getattr(msg, "content", None) if not isinstance(msg, dict) else msg.get("content")
                 if c_piece:
-                    content += c_piece
-                    yield {"type": "content", "delta": c_piece}
-                    if "\n" in c_piece:
-                        cut = find_loop_cut(content)
-                        if cut is not None:
-                            logger.warning(f"Ollama: phát hiện lặp khối ở ký tự {cut} → dừng sinh và cắt.")
-                            content = content[:cut]
-                            break
+                    for kind, delta_text in splitter.feed(c_piece):
+                        if kind == "thinking":
+                            thinking_parts.append(delta_text)
+                            if use_thinking:
+                                yield {"type": "thinking", "delta": delta_text}
+                        else:
+                            content += delta_text
+                            yield {"type": "content", "delta": delta_text}
+                            if "\n" in delta_text:
+                                cut = find_loop_cut(content)
+                                if cut is not None:
+                                    logger.warning(f"Ollama: phát hiện lặp khối ở ký tự {cut} → dừng sinh và cắt.")
+                                    content = content[:cut]
+                                    break
+                    else:
+                        continue
+                    break
+
+            for kind, rem in splitter.flush():
+                if kind == "thinking":
+                    thinking_parts.append(rem)
+                    if use_thinking:
+                        yield {"type": "thinking", "delta": rem}
+                else:
+                    content += rem
+                    yield {"type": "content", "delta": rem}
 
             cut = find_loop_cut(content)
             if cut is not None:
@@ -453,27 +572,53 @@ class LegalGenerator:
 
             inline_think, clean_answer = split_thinking_tags(content)
             combined_think = "".join(thinking_parts).strip() or inline_think
+            if think_aborted:
+                clean_answer = ""
+            yield {
+                "type": "_internal_result",
+                "answer": clean_answer,
+                "thinking": combined_think if use_thinking else None,
+            }
 
-            if not clean_answer:
+        try:
+            final_answer = ""
+            final_thinking: Optional[str] = None
+            for ev in _run_ollama_pass(thinking):
+                if ev["type"] == "_internal_result":
+                    final_answer = ev["answer"]
+                    final_thinking = ev["thinking"]
+                else:
+                    yield ev
+
+            # Nếu Thinking dùng hết token hoặc bị lặp khiến content rỗng → tự động fallback sang think=False
+            if not final_answer and thinking:
+                logger.info(f"Ollama ({model}): không có content sau Thinking → tự động chạy lại với think=False.")
+                for ev in _run_ollama_pass(False):
+                    if ev["type"] == "_internal_result":
+                        final_answer = ev["answer"]
+                    else:
+                        yield ev
+
+            if not final_answer:
                 logger.warning("Generator (Ollama): trả về content rỗng.")
                 yield {
                     "type": "done",
                     "answer": None,
-                    "thinking": combined_think if thinking else None,
+                    "thinking": final_thinking if thinking else None,
                     "provider": "ollama",
                     "model": model,
                 }
                 return
 
-            self.add_to_history(query, clean_answer)
+            self.add_to_history(query, final_answer)
             logger.info(
-                f"Stage 5 done (Ollama/{model}) | answer_len={len(clean_answer)} chars | "
-                f"thinking={'yes' if combined_think else 'no'} | history={self.history_turns}/{self.MAX_HISTORY_TURNS}"
+                f"Stage 5 done (Ollama/{model}) | answer_len={len(final_answer)} chars | "
+                f"thinking={'yes' if final_thinking else 'no'} | history={self.history_turns}/{self.MAX_HISTORY_TURNS}"
             )
             yield {
                 "type": "done",
-                "answer": clean_answer,
-                "thinking": combined_think if thinking else None,
+                "answer": final_answer,
+                "thinking": final_thinking if thinking else None,
                 "provider": "ollama",
                 "model": model,
             }
@@ -505,37 +650,67 @@ class LegalGenerator:
             stream = self.client.chat.completions.create(
                 model=model,
                 messages=messages,
-                temperature=self.temperature,
+                temperature=max(self.temperature, 0.2),
                 max_tokens=token_budget,
+                frequency_penalty=0.15,
                 stream=True,
             )
 
+            splitter = ThinkStreamSplitter()
+            thinking_parts: List[str] = []
             content = ""
             for chunk_event in stream:
                 delta = chunk_event.choices[0].delta if chunk_event.choices else None
-                if not (delta and delta.content):
+                if not delta:
                     continue
-                content += delta.content
-                yield {"type": "content", "delta": delta.content}
-                if "\n" in delta.content:
-                    cut = find_loop_cut(content)
-                    if cut is not None:
-                        logger.warning(f"Generator: phát hiện lặp khối ở ký tự {cut} → dừng sinh và cắt.")
-                        content = content[:cut]
-                        stream.close()
-                        break
-            else:
-                cut = find_loop_cut(content)
-                if cut is not None:
-                    content = content[:cut]
+                reasoning_piece = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
+                if reasoning_piece:
+                    thinking_parts.append(reasoning_piece)
+                    if thinking:
+                        yield {"type": "thinking", "delta": reasoning_piece}
+                if not delta.content:
+                    continue
 
-            think_block, clean_answer = split_thinking_tags(content)
+                for kind, delta_text in splitter.feed(delta.content):
+                    if kind == "thinking":
+                        thinking_parts.append(delta_text)
+                        if thinking:
+                            yield {"type": "thinking", "delta": delta_text}
+                    else:
+                        content += delta_text
+                        yield {"type": "content", "delta": delta_text}
+                        if "\n" in delta_text:
+                            cut = find_loop_cut(content)
+                            if cut is not None:
+                                logger.warning(f"Generator: phát hiện lặp khối ở ký tự {cut} → dừng sinh và cắt.")
+                                content = content[:cut]
+                                stream.close()
+                                break
+                else:
+                    continue
+                break
+
+            for kind, rem in splitter.flush():
+                if kind == "thinking":
+                    thinking_parts.append(rem)
+                    if thinking:
+                        yield {"type": "thinking", "delta": rem}
+                else:
+                    content += rem
+                    yield {"type": "content", "delta": rem}
+
+            cut = find_loop_cut(content)
+            if cut is not None:
+                content = content[:cut]
+
+            inline_think, clean_answer = split_thinking_tags(content)
+            combined_think = "".join(thinking_parts).strip() or inline_think
             if not clean_answer:
                 logger.warning("Generator: LLM trả về content rỗng.")
                 yield {
                     "type": "done",
                     "answer": None,
-                    "thinking": think_block if thinking else None,
+                    "thinking": combined_think if thinking else None,
                     "provider": "lmstudio",
                     "model": model,
                 }
@@ -549,7 +724,7 @@ class LegalGenerator:
             yield {
                 "type": "done",
                 "answer": clean_answer,
-                "thinking": think_block if thinking else None,
+                "thinking": combined_think if thinking else None,
                 "provider": "lmstudio",
                 "model": model,
             }
