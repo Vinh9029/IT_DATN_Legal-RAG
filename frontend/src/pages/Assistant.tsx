@@ -386,6 +386,10 @@ export const Assistant: React.FC = () => {
 
     const effectiveThinking = selectedModel.supportsNativeThinking && thinkingEnabled;
     const parentMsg = currentThread.messages.find(m => m.id === activeBranchMsgId);
+    const branchHistory = (parentMsg?.branch?.messages || [])
+      .filter(m => !m.isStreaming && m.id !== aiSubMsgId && m.id !== userSubMsg.id && m.content.trim())
+      .slice(-14)
+      .map(m => ({ role: m.sender as 'user' | 'assistant', content: m.content }));
     const contextPrompt = `[Ngữ cảnh phản hồi pháp lý: "${parentMsg?.content.substring(0, 300)}..."]\n\nCâu hỏi tiếp nối: ${query}`;
 
     await streamLegalAnswer(
@@ -459,6 +463,8 @@ export const Assistant: React.FC = () => {
         llmProvider: selectedModel.provider,
         llmModel: selectedModel.model,
         thinking: effectiveThinking,
+        history: branchHistory,
+        sessionId: `${currentThread.id}:${activeBranchMsgId}`,
       }
     );
   };
@@ -514,6 +520,11 @@ export const Assistant: React.FC = () => {
     let currentMessages = [...(updatedThread?.messages || currentThread.messages), initialAssistantMsg];
     setCurrentThread(prev => prev ? { ...prev, messages: currentMessages } : null);
     setIsGenerating(true);
+
+    const threadHistory = (updatedThread?.messages || currentThread.messages)
+      .filter(m => !m.isStreaming && m.id !== userMsg.id && m.content.trim())
+      .slice(-14)
+      .map(m => ({ role: m.sender as 'user' | 'assistant', content: m.content }));
 
     abortControllerRef.current = new AbortController();
 
@@ -581,6 +592,8 @@ export const Assistant: React.FC = () => {
         llmProvider: selectedModel.provider,
         llmModel: selectedModel.model,
         thinking: selectedModel.supportsNativeThinking && thinkingEnabled,
+        history: threadHistory,
+        sessionId: currentThread.id,
       }
     );
   };

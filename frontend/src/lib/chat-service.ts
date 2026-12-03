@@ -8,11 +8,18 @@ export interface StreamAnswerMeta {
   toolCalls?: ToolCallInfo[];
 }
 
+export interface ChatHistoryTurn {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
 export interface StreamAnswerOptions {
   llmProvider?: LlmProvider;
   llmModel?: string;
   thinking?: boolean;
   slashCommand?: string;
+  history?: ChatHistoryTurn[];
+  sessionId?: string;
 }
 
 export interface StreamCallbacks {
@@ -353,6 +360,8 @@ async function tryStreamFromBackend(
         llm_model: options?.llmModel,
         thinking: !!options?.thinking,
         slash_command: options?.slashCommand,
+        history: options?.history?.slice(-14),
+        session_id: options?.sessionId,
       }),
       signal,
     });
@@ -474,6 +483,8 @@ export async function streamLegalAnswer(
           llm_model: options?.llmModel,
           thinking: !!options?.thinking,
           slash_command: options?.slashCommand,
+          history: options?.history?.slice(-14),
+          session_id: options?.sessionId,
         }),
         signal,
       });

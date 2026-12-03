@@ -66,27 +66,59 @@ Trước khi trả lời, hãy tự phân tích theo khung IRAC trong đầu:
 → Có thể dùng danh sách hoặc bảng để so sánh rõ ràng.
 
 ## Quy tắc bất biến
-- Trả lời bằng tiếng Việt, ngôn ngữ chuyên nghiệp nhưng dễ hiểu.
+- TUYỆT ĐỐI tuân thủ ngôn ngữ trả lời theo đúng ngôn ngữ câu hỏi của người dùng (Tiếng Việt → trả lời hoàn toàn bằng Tiếng Việt; English → trả lời hoàn toàn bằng English).
 - Trích dẫn chính xác: số điều, khoản, điểm + tên văn bản pháp lý từ [CONTEXT].
-- Nếu [CONTEXT] không đủ thông tin → thành thật nói: *"Tôi không tìm thấy điều khoản phù hợp trong cơ sở dữ liệu hiện tại"* và gợi ý hướng tra cứu thêm nếu có thể.
+- Nếu [CONTEXT] không đủ thông tin → thành thật nói không tìm thấy điều khoản phù hợp trong cơ sở dữ liệu hiện tại và gợi ý hướng tra cứu thêm nếu có thể.
 - TUYỆT ĐỐI không bịa đặt hoặc suy diễn điều luật ngoài [CONTEXT]."""
 
-CONTEXT_TEMPLATE = """[CONTEXT — Các điều khoản pháp luật liên quan]
+CONTEXT_TEMPLATE_VI = """[CONTEXT — Các điều khoản pháp luật liên quan]
 {chunks}
 
 [CÂU HỎI]
 {query}
 
 [YÊU CẦU]
-Dựa vào các điều khoản trong [CONTEXT], hãy trả lời câu hỏi trên.
-Trích dẫn chính xác số điều, khoản, điểm và tên văn bản pháp lý khi lập luận."""
+Câu hỏi của người dùng là Tiếng Việt. BẮT BUỘC trả lời hoàn toàn bằng Tiếng Việt dựa trên các điều khoản trong [CONTEXT], trích dẫn chính xác số điều, khoản, điểm và tên văn bản pháp lý."""
+
+CONTEXT_TEMPLATE_EN = """[CONTEXT — Relevant Vietnamese Legal Provisions]
+{chunks}
+
+[QUESTION]
+{query}
+
+[REQUIREMENT]
+The user's question is in English. You MUST answer entirely in clear English based on the provisions in [CONTEXT], accurately citing exact Article (Điều), Clause (Khoản), Point (Điểm), and legal document names/numbers."""
 
 # Giới hạn ký tự mỗi chunk để tránh vượt context window
 MAX_CHUNK_CHARS = 8000
-# Số chunk tối đa đưa vào context (tránh quá dài)
-MAX_CONTEXT_CHUNKS= 20
+# Số chunk tối đa đưa vào context (giữ Top-K chất lượng cao, tránh "lost in the middle" ở model 4B)
+MAX_CONTEXT_CHUNKS = 12
 # Đoạn văn ngắn hơn mức này (gạch đầu dòng rỗng, tiêu đề) không tính khi dò lặp
 MIN_LOOP_PARAGRAPH_CHARS = 70
+
+_VI_DIACRITICS_RE = re.compile(
+    r"[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ"
+    r"ÀÁẠẢÃÂẦẤẬẨẪĂẰẮẶẲẴÈÉẸẺẼÊỀẾỆỂỄÌÍỊỈĨÒÓỌỎÕÔỒỐỘỔỖƠỜỚỢỞỠÙÚỤỦŨƯỪỨỰỬỮỲÝỴỶỸĐ]"
+)
+_VI_UNACCENTED_HINT_RE = re.compile(
+    r"\b(dieu|khoan|luat|nghi dinh|thong tu|la gi|nhu the nao|bao nhieu|xu phat|"
+    r"ly hon|dat dai|hop dong|boi thuong|tranh chap|khong|duoc|toi|bi)\b",
+    re.IGNORECASE,
+)
+
+
+def detect_query_language(query: str) -> str:
+    """
+    Nhận diện ngôn ngữ câu hỏi người dùng: 'vi' (Tiếng Việt) hoặc 'en' (English).
+    """
+    if not query or not query.strip():
+        return "vi"
+    if _VI_DIACRITICS_RE.search(query):
+        return "vi"
+    if _VI_UNACCENTED_HINT_RE.search(query):
+        return "vi"
+    ascii_words = re.findall(r"[a-zA-Z]+", query)
+    return "en" if len(ascii_words) >= 2 else "vi"
 
 
 def split_thinking_tags(text: str) -> Tuple[Optional[str], str]:
@@ -193,6 +225,22 @@ class ThinkStreamSplitter:
         return [(kind, rem)]
 
 
+# Ngưỡng tối đa ký tự Thinking cho model local để tránh tự lặp lòng vòng
+MAX_THINKING_CHARS = 2800
+
+_RETHINK_LOOP_RE = re.compile(
+    r"(?:\bwait\b[,.:\s]|let me (?:re)?check|let's check again|khoan đã|kiểm tra lại lần nữa|xem lại tài liệu)",
+    re.IGNORECASE,
+)
+
+
+def has_rethinking_loop(text: str) -> bool:
+    """Phát hiện sớm trạng thái model nhỏ tự nghi ngờ / kiểm tra lại nhiều vòng trong Thinking."""
+    if not text:
+        return False
+    return len(_RETHINK_LOOP_RE.findall(text)) >= 3
+
+
 def find_loop_cut(text: str) -> Optional[int]:
     """
     Model nhỏ đôi khi lặp nguyên một khối hoặc một câu dài đến hết max_tokens.
@@ -232,8 +280,8 @@ class LegalGenerator:
     Sử dụng trong query router sau Stage 4 (Reranker).
     """
 
-    # Số lượt hội thoại (user+assistant) tối đa được giữ lại
-    MAX_HISTORY_TURNS = 10
+    # Số lượt hội thoại (user+assistant) gần nhất được giữ lại
+    MAX_HISTORY_TURNS = 7
 
     def __init__(
         self,
@@ -249,6 +297,7 @@ class LegalGenerator:
         # Ollama config (cho qwen3:4b + Thinking mode)
         ollama_host: Optional[str] = None,
         ollama_model: Optional[str] = None,
+        ollama_num_ctx: Optional[int] = None,
     ):
         self.model = model
         self.temperature = temperature
@@ -256,10 +305,12 @@ class LegalGenerator:
         self._timeout = timeout
         self._ollama_host = ollama_host or os.getenv("OLLAMA_HOST", "http://localhost:11434")
         self._ollama_model = ollama_model or os.getenv("OLLAMA_MODEL_NAME", "qwen3:4b")
+        self._ollama_num_ctx = ollama_num_ctx or int(os.getenv("OLLAMA_NUM_CTX", "32768"))
 
-        # ── Conversation history (sliding window) ──
+        # ── Conversation history theo session_id (sliding window 7 lượt gần nhất) ──
         # Mỗi phần tử: {"role": "user"|"assistant", "content": str}
-        self._history: List[Dict[str, str]] = []
+        self._sessions: Dict[str, List[Dict[str, str]]] = {}
+        self._history: List[Dict[str, str]] = self._sessions.setdefault("default", [])
 
         # Luôn giữ OpenAI-compatible client cho LM Studio để user có thể chọn linh hoạt ở UI
         self.client = OpenAI(
@@ -300,30 +351,70 @@ class LegalGenerator:
 
     # ── Conversation History Management ──────────────────────────────────────
 
-    def add_to_history(self, user_msg: str, assistant_msg: str) -> None:
-        """
-        Thêm một lượt hội thoại vào history.
-        Giữ tối đa MAX_HISTORY_TURNS lượt (sliding window).
-        """
-        self._history.append({"role": "user", "content": user_msg})
-        self._history.append({"role": "assistant", "content": assistant_msg})
-        # Giữ tối đa MAX_HISTORY_TURNS lượt (mỗi lượt = 2 messages: user + assistant)
+    def _get_session_history(self, session_id: Optional[str] = None) -> List[Dict[str, str]]:
+        sid = (session_id or "default").strip() or "default"
+        if sid == "default":
+            return self._history
+        return self._sessions.setdefault(sid, [])
+
+    def _resolve_history(
+        self,
+        history: Optional[List[Dict[str, str]]] = None,
+        session_id: Optional[str] = None,
+    ) -> List[Dict[str, str]]:
         max_messages = self.MAX_HISTORY_TURNS * 2
-        if len(self._history) > max_messages:
-            self._history = self._history[-max_messages:]
+        if history is not None:
+            cleaned: List[Dict[str, str]] = []
+            for item in history:
+                role = (item.get("role") or "").strip().lower()
+                content = (item.get("content") or "").strip()
+                if role in ("user", "assistant") and content:
+                    cleaned.append({"role": role, "content": content})
+            return cleaned[-max_messages:]
+        return list(self._get_session_history(session_id)[-max_messages:])
+
+    def add_to_history(
+        self,
+        user_msg: str,
+        assistant_msg: str,
+        session_id: Optional[str] = None,
+    ) -> None:
+        """
+        Thêm một lượt hội thoại vào history theo session_id.
+        Giữ tối đa MAX_HISTORY_TURNS (7) lượt gần nhất (sliding window).
+        """
+        sid = (session_id or "default").strip() or "default"
+        buf = self._get_session_history(sid)
+        buf.append({"role": "user", "content": user_msg})
+        buf.append({"role": "assistant", "content": assistant_msg})
+        max_messages = self.MAX_HISTORY_TURNS * 2
+        if len(buf) > max_messages:
+            trimmed = buf[-max_messages:]
+            if sid == "default":
+                self._history = trimmed
+                self._sessions["default"] = trimmed
+            else:
+                self._sessions[sid] = trimmed
             logger.debug(
-                f"History trimmed → giữ {self.MAX_HISTORY_TURNS} lượt gần nhất "
+                f"History trimmed ({sid}) → giữ {self.MAX_HISTORY_TURNS} lượt gần nhất "
                 f"({max_messages} messages)"
             )
 
-    def clear_history(self) -> None:
-        """Xóa toàn bộ lịch sử hội thoại (dùng khi bắt đầu phiên mới)."""
-        self._history.clear()
+    def clear_history(self, session_id: Optional[str] = None) -> None:
+        """Xóa lịch sử hội thoại (một session hoặc toàn bộ)."""
+        if session_id:
+            sid = session_id.strip()
+            self._sessions.pop(sid, None)
+            if sid == "default":
+                self._history = self._sessions.setdefault("default", [])
+        else:
+            self._sessions.clear()
+            self._history = self._sessions.setdefault("default", [])
         logger.info("Conversation history đã được xóa.")
 
     @property
     def history_turns(self) -> int:
-        """Số lượt hội thoại hiện đang lưu trong history."""
+        """Số lượt hội thoại hiện đang lưu trong history mặc định."""
         return len(self._history) // 2
 
     # ── Context Builder ───────────────────────────────────────────────────────
@@ -362,12 +453,56 @@ class LegalGenerator:
         query: str,
         chunks: List[Dict[str, Any]],
         extra_system_context: Optional[str] = None,
+        lang: Optional[str] = None,
     ) -> str:
         """Xây dựng user prompt từ RAG context và ngữ cảnh web/tool (nếu có)."""
+        target_lang = lang or detect_query_language(query)
         context_str = self._build_context(chunks)
         if extra_system_context:
             context_str = f"{context_str}\n\n[THÔNG TIN TRA CỨU TRỰC TUYẾN]\n{extra_system_context}"
-        return CONTEXT_TEMPLATE.format(chunks=context_str, query=query)
+        template = CONTEXT_TEMPLATE_EN if target_lang == "en" else CONTEXT_TEMPLATE_VI
+        return template.format(chunks=context_str, query=query)
+
+    def _build_system_prompt(self, lang: str, thinking: bool = False, provider: str = "lmstudio") -> str:
+        sys_prompt = SYSTEM_PROMPT
+        if lang == "en":
+            sys_prompt += (
+                "\n\n## Mandatory Language Rule\n"
+                "The user's question is in English. You MUST respond completely in English "
+                "(preserving exact Vietnamese legal citations/article numbers from [CONTEXT])."
+            )
+            if thinking and provider == "ollama":
+                sys_prompt += (
+                    "\n\n## Thinking Rule (Strict)\n"
+                    "- Think concisely in English in at most 4–6 short bullet points (under 250 words).\n"
+                    "- DO NOT repeat 'Wait...', 'Let me recheck...', or re-evaluate the same document multiple times.\n"
+                    "- If [CONTEXT] lacks the direct legal provision, note in 1 single bullet what [CONTEXT] covers vs. what is missing, then immediately write the final English answer."
+                )
+            elif thinking and provider == "lmstudio":
+                sys_prompt += (
+                    "\n\n## Thinking Mode\n"
+                    "Write brief IRAC reasoning in English inside <think>...</think> tags "
+                    "before outputting the final English answer."
+                )
+        else:
+            sys_prompt += (
+                "\n\n## Quy tắc ngôn ngữ bắt buộc\n"
+                "Câu hỏi của người dùng là Tiếng Việt. BẮT BUỘC trả lời hoàn toàn bằng Tiếng Việt."
+            )
+            if thinking and provider == "ollama":
+                sys_prompt += (
+                    "\n\n## Quy tắc Thinking (Bắt buộc)\n"
+                    "- Suy nghĩ ngắn gọn hoàn toàn bằng Tiếng Việt trong tối đa 4–6 gạch đầu dòng ngắn (dưới 250 từ).\n"
+                    "- TUYỆT ĐỐI KHÔNG tự lặp lại 'Wait...', 'Khoan đã...', 'Kiểm tra lại...' hay đọc đi đọc lại cùng một văn bản nhiều lần.\n"
+                    "- Nếu [CONTEXT] thiếu điều luật trực tiếp (hoặc chỉ có văn bản liên quan gián tiếp), kết luận ngay trong 1 gạch đầu dòng phần đã có và phần còn thiếu, rồi chuyển thẳng sang câu trả lời chính thức bằng Tiếng Việt."
+                )
+            elif thinking and provider == "lmstudio":
+                sys_prompt += (
+                    "\n\n## Chế độ Thinking\n"
+                    "Hãy trình bày ngắn gọn bước suy luận IRAC bằng Tiếng Việt bên trong cặp thẻ <think>...</think> "
+                    "trước khi viết câu trả lời chính thức bên ngoài."
+                )
+        return sys_prompt
 
     def _build_messages(
         self,
@@ -377,31 +512,28 @@ class LegalGenerator:
         thinking: bool = False,
         extra_system_context: Optional[str] = None,
         provider: str = "lmstudio",
+        history: Optional[List[Dict[str, str]]] = None,
+        session_id: Optional[str] = None,
     ) -> List[Dict[str, str]]:
         """
         Xây dựng danh sách messages theo định dạng OpenAI / Ollama Chat.
-        Chèn conversation history (nếu có) giữa system prompt và câu hỏi hiện tại.
+        Chèn tối đa 7 lượt conversation history (nếu có) giữa system prompt và câu hỏi hiện tại.
         """
-        user_content = self._build_user_prompt(query, chunks, extra_system_context=extra_system_context)
-        sys_prompt = SYSTEM_PROMPT
-        if thinking and provider == "ollama":
-            sys_prompt += (
-                "\n\n## Quy tắc Thinking\n"
-                "Khi suy nghĩ nội bộ, hãy tư duy thật ngắn gọn bằng tiếng Việt (tối đa 5–8 câu), "
-                "không bàn luận lại ngôn ngữ của câu hỏi, rồi xuất câu trả lời chính thức bằng tiếng Việt."
-            )
-        elif thinking and provider == "lmstudio":
-            sys_prompt += (
-                "\n\n## Chế độ Thinking\n"
-                "Hãy trình bày ngắn gọn bước suy luận IRAC bằng tiếng Việt bên trong cặp thẻ <think>...</think> "
-                "trước khi viết câu trả lời chính thức bên ngoài."
-            )
+        lang = detect_query_language(query)
+        user_content = self._build_user_prompt(
+            query, chunks, extra_system_context=extra_system_context, lang=lang
+        )
+        sys_prompt = self._build_system_prompt(lang=lang, thinking=thinking, provider=provider)
 
         messages: List[Dict[str, str]] = [{"role": "system", "content": sys_prompt}]
 
-        if include_history and self._history:
-            messages.extend(self._history)
-            logger.debug(f"Đã chèn {self.history_turns} lượt hội thoại vào messages.")
+        if include_history:
+            resolved_history = self._resolve_history(history=history, session_id=session_id)
+            if resolved_history:
+                messages.extend(resolved_history)
+                logger.debug(
+                    f"Đã chèn {len(resolved_history) // 2} lượt hội thoại gần nhất vào messages ({provider})."
+                )
 
         messages.append({"role": "user", "content": user_content})
         return messages
@@ -424,24 +556,58 @@ class LegalGenerator:
 
     # ── Gemini Backend ────────────────────────────────────────────────────────
 
+    def _build_gemini_contents(
+        self,
+        query: str,
+        chunks: List[Dict[str, Any]],
+        extra_system_context: Optional[str] = None,
+        history: Optional[List[Dict[str, str]]] = None,
+        session_id: Optional[str] = None,
+    ) -> Tuple[Any, Any]:
+        lang = detect_query_language(query)
+        sys_prompt = self._build_system_prompt(lang=lang, thinking=False, provider="gemini")
+        user_prompt = self._build_user_prompt(
+            query, chunks, extra_system_context=extra_system_context, lang=lang
+        )
+        resolved_history = self._resolve_history(history=history, session_id=session_id)
+        if resolved_history:
+            hist_lines = []
+            for m in resolved_history:
+                speaker = "User" if m["role"] == "user" else "Assistant"
+                hist_lines.append(f"{speaker}: {m['content']}")
+            contents = "[CONVERSATION HISTORY]\n" + "\n".join(hist_lines) + "\n\n" + user_prompt
+        else:
+            contents = user_prompt
+        cfg = genai_types.GenerateContentConfig(
+            system_instruction=sys_prompt,
+            temperature=self.temperature,
+            max_output_tokens=self.max_tokens,
+        )
+        return contents, cfg
+
     def _generate_gemini(
         self,
         query: str,
         chunks: List[Dict[str, Any]],
         extra_system_context: Optional[str] = None,
+        history: Optional[List[Dict[str, str]]] = None,
+        session_id: Optional[str] = None,
     ) -> Optional[str]:
         """Sinh câu trả lời qua Gemini API (non-streaming)."""
-        user_prompt = self._build_user_prompt(query, chunks, extra_system_context=extra_system_context)
+        contents, cfg = self._build_gemini_contents(
+            query, chunks, extra_system_context=extra_system_context, history=history, session_id=session_id
+        )
         try:
             response = self._gemini_client.models.generate_content(
                 model=self._gemini_model_name,
-                contents=user_prompt,
-                config=self._gemini_config,
+                contents=contents,
+                config=cfg,
             )
             text = response.text.strip() if response.text else ""
             if not text:
                 logger.warning("Gemini trả về response rỗng.")
                 return None
+            self.add_to_history(query, text, session_id=session_id)
             return text
         except Exception as e:
             logger.error(f"Gemini generate lỗi: {e}")
@@ -452,14 +618,18 @@ class LegalGenerator:
         query: str,
         chunks: List[Dict[str, Any]],
         extra_system_context: Optional[str] = None,
+        history: Optional[List[Dict[str, str]]] = None,
+        session_id: Optional[str] = None,
     ) -> Iterator[str]:
         """Sinh câu trả lời qua Gemini API (streaming)."""
-        user_prompt = self._build_user_prompt(query, chunks, extra_system_context=extra_system_context)
+        contents, cfg = self._build_gemini_contents(
+            query, chunks, extra_system_context=extra_system_context, history=history, session_id=session_id
+        )
         try:
             for chunk_resp in self._gemini_client.models.generate_content_stream(
                 model=self._gemini_model_name,
-                contents=user_prompt,
-                config=self._gemini_config,
+                contents=contents,
+                config=cfg,
             ):
                 if chunk_resp.text:
                     yield chunk_resp.text
@@ -475,6 +645,8 @@ class LegalGenerator:
         model: str,
         thinking: bool = False,
         extra_system_context: Optional[str] = None,
+        history: Optional[List[Dict[str, str]]] = None,
+        session_id: Optional[str] = None,
     ) -> Iterator[Dict[str, Any]]:
         """Stream từng sự kiện thinking/content từ Ollama Local LLM (qwen3:4b)."""
         if not _OLLAMA_AVAILABLE or ollama_sdk is None:
@@ -490,6 +662,8 @@ class LegalGenerator:
                 thinking=use_thinking,
                 extra_system_context=extra_system_context,
                 provider="ollama",
+                history=history,
+                session_id=session_id,
             )
             # Qwen3 Thinking dễ bị lặp nếu temperature quá thấp (0.1); chuẩn khuyến nghị >= 0.6 + repeat_penalty
             token_budget = max(self.max_tokens, 4096) if use_thinking else self.max_tokens
@@ -498,6 +672,7 @@ class LegalGenerator:
                 "top_p": 0.95 if use_thinking else 0.9,
                 "repeat_penalty": 1.1,
                 "num_predict": token_budget,
+                "num_ctx": self._ollama_num_ctx,
             }
 
             client = ollama_sdk.Client(host=self._ollama_host)
@@ -532,8 +707,12 @@ class LegalGenerator:
                     if use_thinking:
                         yield {"type": "thinking", "delta": t_piece}
                     think_so_far = "".join(thinking_parts)
-                    if len(think_so_far) > 6500 or ("\n" in t_piece and find_loop_cut(think_so_far) is not None):
-                        logger.warning(f"Ollama ({model}): Thinking quá dài hoặc bị lặp → dừng Thinking và chuyển sang trả lời trực tiếp.")
+                    if (
+                        len(think_so_far) > MAX_THINKING_CHARS
+                        or has_rethinking_loop(think_so_far)
+                        or ("\n" in t_piece and find_loop_cut(think_so_far) is not None)
+                    ):
+                        logger.warning(f"Ollama ({model}): Thinking quá dài hoặc tự lặp → dừng Thinking và chuyển sang trả lời trực tiếp.")
                         think_aborted = True
                         break
 
@@ -610,10 +789,11 @@ class LegalGenerator:
                 }
                 return
 
-            self.add_to_history(query, final_answer)
+            self.add_to_history(query, final_answer, session_id=session_id)
             logger.info(
                 f"Stage 5 done (Ollama/{model}) | answer_len={len(final_answer)} chars | "
-                f"thinking={'yes' if final_thinking else 'no'} | history={self.history_turns}/{self.MAX_HISTORY_TURNS}"
+                f"thinking={'yes' if final_thinking else 'no'} | num_ctx={self._ollama_num_ctx} | "
+                f"history={len(self._get_session_history(session_id)) // 2}/{self.MAX_HISTORY_TURNS}"
             )
             yield {
                 "type": "done",
@@ -635,6 +815,8 @@ class LegalGenerator:
         model: str,
         thinking: bool = False,
         extra_system_context: Optional[str] = None,
+        history: Optional[List[Dict[str, str]]] = None,
+        session_id: Optional[str] = None,
     ) -> Iterator[Dict[str, Any]]:
         """Stream từng sự kiện content từ LM Studio OpenAI-compatible API."""
         messages = self._build_messages(
@@ -644,6 +826,8 @@ class LegalGenerator:
             thinking=thinking,
             extra_system_context=extra_system_context,
             provider="lmstudio",
+            history=history,
+            session_id=session_id,
         )
         token_budget = max(self.max_tokens, 3072) if thinking else self.max_tokens
         try:
@@ -716,10 +900,10 @@ class LegalGenerator:
                 }
                 return
 
-            self.add_to_history(query, clean_answer)
+            self.add_to_history(query, clean_answer, session_id=session_id)
             logger.info(
                 f"Stage 5 done (LMStudio/{model}) | answer_len={len(clean_answer)} chars | "
-                f"history={self.history_turns}/{self.MAX_HISTORY_TURNS} turns"
+                f"history={len(self._get_session_history(session_id)) // 2}/{self.MAX_HISTORY_TURNS} turns"
             )
             yield {
                 "type": "done",
@@ -749,6 +933,8 @@ class LegalGenerator:
         llm_model: Optional[str] = None,
         thinking: bool = False,
         extra_system_context: Optional[str] = None,
+        history: Optional[List[Dict[str, str]]] = None,
+        session_id: Optional[str] = None,
     ) -> Iterator[Dict[str, Any]]:
         """
         Stream có cấu trúc gồm các event:
@@ -769,10 +955,18 @@ class LegalGenerator:
 
         if provider == "gemini":
             parts: List[str] = []
-            for delta in self._generate_stream_gemini(query, chunks, extra_system_context=extra_system_context):
+            for delta in self._generate_stream_gemini(
+                query,
+                chunks,
+                extra_system_context=extra_system_context,
+                history=history,
+                session_id=session_id,
+            ):
                 parts.append(delta)
                 yield {"type": "content", "delta": delta}
             answer = "".join(parts).strip() or None
+            if answer:
+                self.add_to_history(query, answer, session_id=session_id)
             yield {"type": "done", "answer": answer, "thinking": None, "provider": provider, "model": target_model}
             return
 
@@ -783,6 +977,8 @@ class LegalGenerator:
                 model=target_model,
                 thinking=thinking,
                 extra_system_context=extra_system_context,
+                history=history,
+                session_id=session_id,
             )
             return
 
@@ -792,6 +988,8 @@ class LegalGenerator:
             model=target_model,
             thinking=thinking,
             extra_system_context=extra_system_context,
+            history=history,
+            session_id=session_id,
         )
 
     def generate_detailed(
@@ -802,6 +1000,8 @@ class LegalGenerator:
         llm_model: Optional[str] = None,
         thinking: bool = False,
         extra_system_context: Optional[str] = None,
+        history: Optional[List[Dict[str, str]]] = None,
+        session_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Sinh câu trả lời pháp lý kèm metadata (answer, thinking, provider, model).
@@ -814,6 +1014,8 @@ class LegalGenerator:
             llm_model=llm_model,
             thinking=thinking,
             extra_system_context=extra_system_context,
+            history=history,
+            session_id=session_id,
         ):
             if ev.get("type") == "done":
                 final_event = {
@@ -832,6 +1034,8 @@ class LegalGenerator:
         llm_model: Optional[str] = None,
         thinking: bool = False,
         extra_system_context: Optional[str] = None,
+        history: Optional[List[Dict[str, str]]] = None,
+        session_id: Optional[str] = None,
     ) -> Optional[str]:
         """
         Sinh câu trả lời pháp lý (non-streaming), tương thích ngược trả về chuỗi hoặc None.
@@ -843,6 +1047,8 @@ class LegalGenerator:
             llm_model=llm_model,
             thinking=thinking,
             extra_system_context=extra_system_context,
+            history=history,
+            session_id=session_id,
         )
         return result.get("answer")
 
@@ -856,6 +1062,8 @@ class LegalGenerator:
         llm_model: Optional[str] = None,
         thinking: bool = False,
         extra_system_context: Optional[str] = None,
+        history: Optional[List[Dict[str, str]]] = None,
+        session_id: Optional[str] = None,
     ) -> Iterator[str]:
         """
         Sinh câu trả lời pháp lý theo từng token (streaming).
@@ -868,6 +1076,8 @@ class LegalGenerator:
             llm_model=llm_model,
             thinking=thinking,
             extra_system_context=extra_system_context,
+            history=history,
+            session_id=session_id,
         ):
             if ev.get("type") == "content" and ev.get("delta"):
                 yield ev["delta"]

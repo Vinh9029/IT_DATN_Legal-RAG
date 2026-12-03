@@ -1,5 +1,11 @@
-from pydantic import BaseModel
-from typing import List, Optional, Dict, Any
+from pydantic import BaseModel, Field
+from typing import List, Optional, Dict, Any, Literal
+
+
+class HistoryTurn(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(max_length=8000)
+
 
 class QueryRequest(BaseModel):
     query: str
@@ -9,6 +15,8 @@ class QueryRequest(BaseModel):
     llm_model: Optional[str] = None      # vd: "qwen3:4b"
     thinking: bool = False
     slash_command: Optional[str] = None  # vd: "/vbpl", "/thuvien", "/websearch"
+    history: List[HistoryTurn] = Field(default_factory=list, max_length=20)
+    session_id: Optional[str] = None
 
 class RetrievedChunk(BaseModel):
     chunk_id: str

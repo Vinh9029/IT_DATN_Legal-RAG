@@ -13,7 +13,7 @@ from src.retrieval.graph_expander import GraphExpander
 from src.retrieval.rrf_fusion import reciprocal_rank_fusion
 from src.retrieval.reranker import CrossEncoderReranker
 from src.retrieval.generator import LegalGenerator
-from src.retrieval.query_evolver import QueryEvolver
+from src.retrieval.query_rewriter import QueryRewriter
 from src.retrieval.web_tools import (
     execute_slash_command,
     parse_slash_command,
@@ -27,7 +27,7 @@ from config.settings import (
     INDEXES_DIR, PROCESSED_DATA_DIR,
     NEO4J_URI, NEO4J_USER, NEO4J_PASSWORD,
     LLM_BASE_URL, LLM_API_KEY, LLM_MODEL_NAME,
-    OLLAMA_HOST, OLLAMA_MODEL_NAME,
+    OLLAMA_HOST, OLLAMA_MODEL_NAME, OLLAMA_NUM_CTX,
     ANSWER_TEMPERATURE, MAX_TOKENS,
     GEMINI_API_KEY, GEMINI_MODEL,
 )
@@ -58,13 +58,13 @@ _sparse_retriever: SparseRetriever | None = None
 _graph_expander: GraphExpander | None = None
 _reranker: CrossEncoderReranker | None = None
 _generator: LegalGenerator | None = None
-_query_evolver: QueryEvolver | None = None
+_query_rewriter: QueryRewriter | None = None
 _chunks_cache: dict = {}
 
 
 def _get_retrievers():
     global _dense_retriever, _sparse_retriever, _graph_expander
-    global _reranker, _generator, _query_evolver, _chunks_cache
+    global _reranker, _generator, _query_rewriter, _chunks_cache
 
     if _dense_retriever is None:
         logger.info("Initializing all RAG components...")
@@ -100,12 +100,16 @@ def _get_retrievers():
             gemini_model=GEMINI_MODEL,
             ollama_host=OLLAMA_HOST,
             ollama_model=OLLAMA_MODEL_NAME,
+            ollama_num_ctx=OLLAMA_NUM_CTX,
         )
-        # QueryEvolver: dùng cùng LM Studio endpoint với Generator
-        _query_evolver = QueryEvolver(
+        _query_rewriter = QueryRewriter(
             base_url=LLM_BASE_URL,
             api_key=LLM_API_KEY,
             model=LLM_MODEL_NAME,
+            ollama_host=OLLAMA_HOST,
+            ollama_model=OLLAMA_MODEL_NAME,
+            gemini_api_key=GEMINI_API_KEY,
+            gemini_model=GEMINI_MODEL,
         )
 
         # Load chunks vào memory để map content cho dense results
@@ -115,12 +119,12 @@ def _get_retrievers():
                     data = json.loads(line)
                     _chunks_cache[data["chunk_id"]] = data
 
-    return _dense_retriever, _sparse_retriever, _graph_expander, _reranker, _generator, _query_evolver, _chunks_cache
+    return _dense_retriever, _sparse_retriever, _graph_expander, _reranker, _generator, _query_rewriter, _chunks_cache
 
 
 def _run_retrieval_pipeline(request: QueryRequest):
     """Chạy Stage 0 (slash tools) -> Stage 4 (rerank), dùng chung cho /query và /query/stream."""
-    dense_r, sparse_r, graph_r, reranker, generator, evolver, cache = _get_retrievers()
+    dense_r, sparse_r, graph_r, reranker, generator, rewriter, cache = _get_retrievers()
 
     slash_cmd, clean_query = parse_slash_command(request.query, request.slash_command)
     effective_query = clean_query or request.query
@@ -140,28 +144,32 @@ def _run_retrieval_pipeline(request: QueryRequest):
     elif slash_cmd and slash_cmd != "/rag":
         extra_web_context, raw_tool_outputs = execute_slash_command(slash_cmd, effective_query)
 
-    # ─── Stage 1: Query Rewriting (rule-based + optional LLM) ─────────────
+    # ─── Stage 1: PhoBERT Classifier (User Input) + User Prompt Rewrite ─────
     try:
-        evolved = evolver.evolve(effective_query)
-        evolved_query = evolved["evolved_query"]
-        specificity = evolved["specificity"]
-        rewrite_mode = evolved.get("rewrite_mode", "rule")
+        rewritten = rewriter.rewrite(
+            effective_query,
+            llm_provider=request.llm_provider,
+            llm_model=request.llm_model,
+        )
+        retrieval_query = rewritten["rewritten_query"]
+        specificity = rewritten["specificity"]
+        rewrite_mode = rewritten.get("rewrite_mode", "rule")
     except Exception as e:
-        logger.warning(f"QueryEvolver lỗi, fallback về query gốc: {e}")
-        evolved_query = effective_query
-        specificity = _classify_specificity(evolved_query)
+        logger.warning(f"QueryRewriter lỗi, fallback về query gốc: {e}")
+        retrieval_query = effective_query
+        specificity = _classify_specificity(effective_query)
         rewrite_mode = "fallback"
 
     search_multiplier = 4 if specificity == "broad" else 2
     graph_depth = 2 if specificity == "broad" else 1
     logger.info(
         f"Stage 1 done | rewrite={rewrite_mode} | specificity={specificity} | "
-        f"multiplier={search_multiplier} | evolved='{evolved_query[:80]}'"
+        f"multiplier={search_multiplier} | rewritten='{retrieval_query[:80]}'"
     )
 
     # ─── Stage 2A & 2B: Parallel Retrieval ───────────────────
-    sparse_results = sparse_r.search(evolved_query, top_k=request.top_k * search_multiplier)
-    dense_results = dense_r.search(evolved_query, top_k=request.top_k * search_multiplier)
+    sparse_results = sparse_r.search(retrieval_query, top_k=request.top_k * search_multiplier)
+    dense_results = dense_r.search(retrieval_query, top_k=request.top_k * search_multiplier)
 
     for res in dense_results:
         cached = cache.get(res["chunk_id"])
@@ -187,7 +195,7 @@ def _run_retrieval_pipeline(request: QueryRequest):
 
     # ─── Stage 4: Cross-Encoder Re-ranking ───────────────────
     reranked = reranker.rerank(
-        query=evolved_query,
+        query=retrieval_query,
         chunks=fused,
         top_k=request.top_k
     )
@@ -228,6 +236,7 @@ def query_legal_documents_stream(request: QueryRequest):
             "time_taken": time.time() - start_time,
         })
 
+        client_history = [h.model_dump() for h in request.history] if request.history else None
         for ev in generator.generate_stream_events(
             query=effective_query,
             chunks=reranked,
@@ -235,6 +244,8 @@ def query_legal_documents_stream(request: QueryRequest):
             llm_model=request.llm_model,
             thinking=request.thinking,
             extra_system_context=extra_web_context,
+            history=client_history,
+            session_id=request.session_id,
         ):
             ev_type = ev.get("type")
             if ev_type == "thinking":
@@ -264,6 +275,7 @@ async def query_legal_documents(request: QueryRequest):
     generator, effective_query, reranked, results, extra_web_context, tool_calls = _run_retrieval_pipeline(request)
 
     # ─── Stage 5: LLM Generator ───────────────────────────────
+    client_history = [h.model_dump() for h in request.history] if request.history else None
     gen_result = generator.generate_detailed(
         query=effective_query,
         chunks=reranked,
@@ -271,6 +283,8 @@ async def query_legal_documents(request: QueryRequest):
         llm_model=request.llm_model,
         thinking=request.thinking,
         extra_system_context=extra_web_context,
+        history=client_history,
+        session_id=request.session_id,
     )
     llm_answer = gen_result.get("answer")
     thinking_content = gen_result.get("thinking")

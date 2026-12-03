@@ -28,8 +28,14 @@ from config.settings import (
     MAX_TOKENS,
     OLLAMA_HOST,
     OLLAMA_MODEL_NAME,
+    OLLAMA_NUM_CTX,
 )
-from src.retrieval.generator import ThinkStreamSplitter, find_loop_cut, split_thinking_tags
+from src.retrieval.generator import (
+    ThinkStreamSplitter,
+    detect_query_language,
+    find_loop_cut,
+    split_thinking_tags,
+)
 
 try:
     import ollama as ollama_sdk
@@ -84,13 +90,29 @@ def _resolve_backend(provider: Optional[str], model: Optional[str]) -> tuple[str
 
 
 def _build_messages(req: QuickChatRequest) -> List[Dict[str, str]]:
+    lang = detect_query_language(req.message)
     sys_prompt = QUICK_SYSTEM_PROMPT
-    if req.thinking and req.llm_provider == "ollama":
+    if lang == "en":
         sys_prompt += (
-            "\n\n## Quy tắc Thinking\n"
-            "Khi suy nghĩ nội bộ, hãy tư duy ngắn gọn bằng tiếng Việt (tối đa 5–8 câu), "
-            "không bàn luận ngôn ngữ của prompt, rồi trả lời chính thức bằng tiếng Việt."
+            "\n\n## Mandatory Language Rule\n"
+            "The user's question is in English. You MUST respond completely in English."
         )
+        if req.thinking and req.llm_provider == "ollama":
+            sys_prompt += (
+                "\n\n## Thinking Rule\n"
+                "Think concisely in English (5–8 sentences max), then output the final English response."
+            )
+    else:
+        sys_prompt += (
+            "\n\n## Quy tắc ngôn ngữ bắt buộc\n"
+            "Câu hỏi của người dùng là Tiếng Việt. BẮT BUỘC trả lời hoàn toàn bằng Tiếng Việt."
+        )
+        if req.thinking and req.llm_provider == "ollama":
+            sys_prompt += (
+                "\n\n## Quy tắc Thinking\n"
+                "Khi suy nghĩ nội bộ, hãy tư duy ngắn gọn bằng Tiếng Việt (tối đa 5–8 câu), "
+                "không bàn luận ngôn ngữ của prompt, rồi trả lời chính thức bằng Tiếng Việt."
+            )
     messages: List[Dict[str, str]] = [{"role": "system", "content": sys_prompt}]
     if req.context_label or req.context_text:
         ctx_parts = []
@@ -100,7 +122,8 @@ def _build_messages(req: QuickChatRequest) -> List[Dict[str, str]]:
             ctx_parts.append(f"Nội dung trích:\n{req.context_text.strip()}")
         messages.append({"role": "system", "content": "[NGỮ CẢNH VĂN BẢN / ĐIỀU LUẬT]\n" + "\n".join(ctx_parts)})
 
-    for turn in req.history[-8:]:
+    # Giữ tối đa 7 lượt hội thoại gần nhất (14 messages)
+    for turn in req.history[-14:]:
         messages.append({"role": turn.role, "content": turn.content})
 
     messages.append({"role": "user", "content": req.message.strip()})
@@ -135,6 +158,7 @@ def quick_chat_stream(req: QuickChatRequest):
                             "top_p": 0.95 if use_thinking else 0.9,
                             "repeat_penalty": 1.1,
                             "num_predict": token_budget,
+                            "num_ctx": OLLAMA_NUM_CTX,
                         }
                         try:
                             stream = client.chat(
