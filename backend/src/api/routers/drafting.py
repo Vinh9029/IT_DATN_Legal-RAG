@@ -29,7 +29,15 @@ from loguru import logger
 from openai import APIConnectionError, APIError, APITimeoutError, BadRequestError, OpenAI
 from pydantic import BaseModel, Field
 
-from config.settings import LLM_API_KEY, LLM_BASE_URL, LLM_MODEL_NAME, OLLAMA_HOST, OLLAMA_MODEL_NAME
+from config.settings import (
+    GEMINI_API_KEY,
+    GEMINI_MODEL,
+    LLM_API_KEY,
+    LLM_BASE_URL,
+    LLM_MODEL_NAME,
+    OLLAMA_HOST,
+    OLLAMA_MODEL_NAME,
+)
 from src.retrieval.generator import split_thinking_tags
 
 try:
@@ -38,6 +46,15 @@ try:
 except ImportError:
     ollama_sdk = None
     _OLLAMA_AVAILABLE = False
+
+try:
+    from google import genai
+    from google.genai import types as genai_types
+    _GEMINI_AVAILABLE = True
+except ImportError:
+    genai = None
+    genai_types = None
+    _GEMINI_AVAILABLE = False
 
 router = APIRouter()
 
@@ -88,9 +105,10 @@ class AssistRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     # Ô người dùng đang đứng — ưu tiên khi yêu cầu mơ hồ ("viết giúp mục này")
     focus_field: Optional[str] = Field(None, max_length=80)
-    llm_provider: Optional[Literal["lmstudio", "ollama"]] = None
+    llm_provider: Optional[Literal["lmstudio", "ollama", "gemini"]] = None
     llm_model: Optional[str] = Field(None, max_length=120)
     thinking: bool = False
+    custom_mode: bool = False
 
 
 class FieldEditOut(BaseModel):
@@ -210,6 +228,14 @@ def _form_context(req: AssistRequest) -> str:
             if f.group:
                 lines.append(f"## {f.group}")
         lines.append(_field_line(f, req))
+    if req.custom_mode:
+        lines += [
+            "",
+            "CHẾ ĐỘ TỰ SOẠN THẢO TỪ PHÔI TRẮNG (CUSTOM DOCUMENT):",
+            "- Văn bản đã có sẵn Quốc hiệu – Tiêu ngữ và nơi/ngày lập.",
+            "- Hãy chủ động đặt tên văn bản chuẩn ở ô `ten_van_ban` (IN HOA) và thiết kế bố cục mạch lạc ở `phan_mo_dau`, `noi_dung_chinh`, `de_nghi_ket_luan` theo đúng loại văn bản người dùng yêu cầu.",
+            "- Có thể soạn đầy đủ các Điều/Khoản/Mục nội dung mẫu chuyên nghiệp; riêng thông tin cá nhân cụ thể (họ tên, số CCCD, địa chỉ, số tiền chưa được cung cấp) thì để trống bằng dấu [...] để người dùng tự điền sau, KHÔNG bịa số liệu cá nhân.",
+        ]
     if req.focus_field:
         focus = next((f for f in req.fields if f.id == req.focus_field), None)
         if focus:
@@ -404,7 +430,11 @@ def _validate(req: AssistRequest, raw_edits) -> tuple[List[FieldEditOut], List[D
         if invented:
             dropped.append(DroppedEdit(field=fid, reason=f"Có số liệu \"{invented}\" không thấy trong thông tin bạn cung cấp"))
             continue
-        noun = _unknown_proper_noun(value, known_lower) if spec.kind == "text" else None
+        noun = (
+            _unknown_proper_noun(value, known_lower)
+            if (spec.kind == "text" and not (req.custom_mode and fid in ("ten_van_ban", "kinh_gui")))
+            else None
+        )
         if noun:
             dropped.append(DroppedEdit(field=fid, reason=f"Có tên \"{noun}\" không thấy trong thông tin bạn cung cấp"))
             continue
@@ -440,9 +470,48 @@ def _resolve_drafting_backend(
     llm_model: Optional[str] = None,
 ) -> tuple[str, str]:
     provider = (llm_provider or "lmstudio").strip().lower()
+    if provider == "gemini":
+        return "gemini", (llm_model or GEMINI_MODEL or "gemini-2.5-flash").strip()
     if provider == "ollama":
         return "ollama", (llm_model or OLLAMA_MODEL_NAME).strip()
     return "lmstudio", (llm_model or DRAFTING_MODEL).strip()
+
+
+def _complete_gemini(
+    model: str,
+    messages: List[Dict[str, str]],
+    temperature: float,
+    max_tokens: int,
+) -> tuple[Optional[dict], str, Optional[str]]:
+    """Gọi Google Gemini API với JSON output cho trợ lý soạn thảo."""
+    if not _GEMINI_AVAILABLE or genai is None or genai_types is None:
+        raise HTTPException(status_code=503, detail="Thư viện google-genai chưa được cài đặt ở backend.")
+    api_key = GEMINI_API_KEY or os.getenv("GEMINI_API_KEY", "")
+    if not api_key:
+        raise HTTPException(status_code=503, detail="Chưa cấu hình GEMINI_API_KEY trong backend/.env.")
+
+    sys_parts = [m["content"] for m in messages if m["role"] == "system"]
+    conv_parts = [
+        f"{'Người dùng' if m['role'] == 'user' else 'Trợ lý'}: {m['content']}"
+        for m in messages
+        if m["role"] != "system"
+    ]
+    client = genai.Client(api_key=api_key)
+    resp = client.models.generate_content(
+        model=model,
+        contents="\n\n".join(conv_parts),
+        config=genai_types.GenerateContentConfig(
+            system_instruction="\n\n".join(sys_parts),
+            temperature=temperature,
+            max_output_tokens=max(max_tokens, 2500),
+            response_mime_type="application/json",
+        ),
+    )
+    raw = (resp.text or "").strip()
+    try:
+        return _parse_json(raw), raw, None
+    except (ValueError, json.JSONDecodeError):
+        return None, raw, None
 
 
 def _complete_lmstudio(
@@ -559,6 +628,8 @@ def _run_completion(
     thinking: bool,
     on_thinking_delta=None,
 ) -> tuple[Optional[dict], str, Optional[str]]:
+    if provider == "gemini":
+        return _complete_gemini(model, messages, temperature, max_tokens)
     if provider == "ollama":
         return _complete_ollama(model, messages, temperature, max_tokens, thinking, on_thinking_delta=on_thinking_delta)
     return _complete_lmstudio(model, messages, temperature, max_tokens, thinking)
@@ -576,11 +647,18 @@ def _has_garbled(req: AssistRequest, data: dict) -> bool:
 
 @router.get("/drafting/status", response_model=StatusResponse)
 def drafting_status(
-    llm_provider: Optional[Literal["lmstudio", "ollama"]] = None,
+    llm_provider: Optional[Literal["lmstudio", "ollama", "gemini"]] = None,
     llm_model: Optional[str] = None,
 ):
-    """Kiểm tra nhanh LLM (LM Studio hoặc Ollama) có đang chạy không."""
+    """Kiểm tra nhanh LLM (LM Studio, Ollama hoặc Google Gemini) có sẵn sàng không."""
     provider, target_model = _resolve_drafting_backend(llm_provider, llm_model)
+    if provider == "gemini":
+        if not _GEMINI_AVAILABLE:
+            return StatusResponse(available=False, model=target_model, detail="Chưa cài đặt google-genai ở backend")
+        api_key = GEMINI_API_KEY or os.getenv("GEMINI_API_KEY", "")
+        if not api_key:
+            return StatusResponse(available=False, model=target_model, detail="Chưa cấu hình GEMINI_API_KEY trong backend/.env")
+        return StatusResponse(available=True, model=target_model)
     if provider == "ollama":
         if not _OLLAMA_AVAILABLE or ollama_sdk is None:
             return StatusResponse(available=False, model=target_model, detail="Chưa cài thư viện ollama")

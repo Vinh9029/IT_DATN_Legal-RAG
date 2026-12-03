@@ -1,7 +1,14 @@
-export type LlmProvider = 'lmstudio' | 'ollama';
+export type LlmProvider = 'lmstudio' | 'ollama' | 'gemini';
+
+export type LlmModelId =
+  | 'qwen25-lmstudio'
+  | 'qwen3-ollama'
+  | 'gemini-2.5-flash'
+  | 'gemini-2.5-pro'
+  | 'gemini-2.0-flash';
 
 export interface LlmModelOption {
-  id: 'qwen25-lmstudio' | 'qwen3-ollama';
+  id: LlmModelId;
   label: string;
   shortLabel: string;
   provider: LlmProvider;
@@ -30,10 +37,44 @@ export const LLM_MODEL_OPTIONS: LlmModelOption[] = [
   },
 ];
 
-export const DEFAULT_LLM_MODEL_ID: LlmModelOption['id'] = 'qwen25-lmstudio';
+export const GEMINI_DRAFTING_MODELS: LlmModelOption[] = [
+  {
+    id: 'gemini-2.5-flash',
+    label: 'Gemini 2.5 Flash (Google AI)',
+    shortLabel: 'Gemini 2.5 Flash',
+    provider: 'gemini',
+    model: 'gemini-2.5-flash',
+    engineTag: 'Google Gemini',
+    supportsNativeThinking: false,
+  },
+  {
+    id: 'gemini-2.5-pro',
+    label: 'Gemini 2.5 Pro (Google AI)',
+    shortLabel: 'Gemini 2.5 Pro',
+    provider: 'gemini',
+    model: 'gemini-2.5-pro',
+    engineTag: 'Google Gemini',
+    supportsNativeThinking: false,
+  },
+  {
+    id: 'gemini-2.0-flash',
+    label: 'Gemini 2.0 Flash (Google AI)',
+    shortLabel: 'Gemini 2.0 Flash',
+    provider: 'gemini',
+    model: 'gemini-2.0-flash',
+    engineTag: 'Google Gemini',
+    supportsNativeThinking: false,
+  },
+];
 
-export function getLlmModelOption(id?: string | null): LlmModelOption {
-  return LLM_MODEL_OPTIONS.find((m) => m.id === id) ?? LLM_MODEL_OPTIONS[0];
+export const DEFAULT_LLM_MODEL_ID: LlmModelOption['id'] = 'qwen25-lmstudio';
+export const DEFAULT_GEMINI_DRAFTING_MODEL_ID: LlmModelOption['id'] = 'gemini-2.5-flash';
+
+export function getLlmModelOption(
+  id?: string | null,
+  pool: LlmModelOption[] = LLM_MODEL_OPTIONS,
+): LlmModelOption {
+  return pool.find((m) => m.id === id) ?? pool[0];
 }
 
 export interface SlashCommandDef {

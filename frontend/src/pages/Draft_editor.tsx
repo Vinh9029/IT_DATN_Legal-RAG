@@ -9,7 +9,7 @@ import { Export_menu } from '@/components/drafting/Export_menu';
 import { getTemplate } from '@/lib/drafting/templates';
 import { draftService, NEW_DRAFT_ID } from '@/lib/drafting/draft-service';
 import { askAssistantStream, getAssistantStatus, type AssistantStatus } from '@/lib/drafting/ai-service';
-import { getLlmModelOption, type LlmModelOption } from '@/lib/llm-options';
+import { GEMINI_DRAFTING_MODELS, LLM_MODEL_OPTIONS, getLlmModelOption, type LlmModelOption } from '@/lib/llm-options';
 import { exportFileName, resolveDocument } from '@/lib/drafting/document';
 import { printDocument } from '@/lib/drafting/export-pdf';
 import { useDraftState, editStatus } from '@/lib/drafting/use-draft-state';
@@ -150,9 +150,16 @@ const Workspace: React.FC<{ draft: Draft; template: DraftTemplate; onCreated: (d
   const [aiOpen, setAiOpen] = useState(() => window.matchMedia('(min-width: 1024px)').matches);
   const [outlineOpen, setOutlineOpen] = useState(false);
   const [aiStatus, setAiStatus] = useState<AssistantStatus | null>(null);
+  const modelOptions = useMemo(
+    () => (template.isCustomBlank ? GEMINI_DRAFTING_MODELS : LLM_MODEL_OPTIONS),
+    [template.isCustomBlank],
+  );
+  const modelStorageKey = template.isCustomBlank
+    ? 'luuhanh_custom_drafting_llm_model_id'
+    : 'luuhanh_drafting_llm_model_id';
   const [selectedModelId, setSelectedModelId] = useState<LlmModelOption['id']>(() => {
-    const saved = localStorage.getItem('luuhanh_drafting_llm_model_id');
-    return getLlmModelOption(saved).id;
+    const saved = localStorage.getItem(modelStorageKey);
+    return getLlmModelOption(saved, modelOptions).id;
   });
   const [thinkingEnabled, setThinkingEnabled] = useState<boolean>(() => {
     return localStorage.getItem('luuhanh_drafting_thinking_enabled') === 'true';
@@ -189,13 +196,19 @@ const Workspace: React.FC<{ draft: Draft; template: DraftTemplate; onCreated: (d
     };
   }, [title]);
 
-  const selectedModel = useMemo(() => getLlmModelOption(selectedModelId), [selectedModelId]);
+  const selectedModel = useMemo(
+    () => getLlmModelOption(selectedModelId, modelOptions),
+    [selectedModelId, modelOptions],
+  );
 
-  const handleSelectModel = useCallback((id: LlmModelOption['id']) => {
-    setSelectedModelId(id);
-    setAiStatus(null);
-    localStorage.setItem('luuhanh_drafting_llm_model_id', id);
-  }, []);
+  const handleSelectModel = useCallback(
+    (id: LlmModelOption['id']) => {
+      setSelectedModelId(id);
+      setAiStatus(null);
+      localStorage.setItem(modelStorageKey, id);
+    },
+    [modelStorageKey],
+  );
 
   const handleToggleThinking = useCallback(() => {
     setThinkingEnabled((prev) => {

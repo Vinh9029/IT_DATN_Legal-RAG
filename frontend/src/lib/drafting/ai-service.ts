@@ -70,6 +70,7 @@ export async function askAssistant(
     llm_provider: llmProvider ?? null,
     llm_model: llmModel ?? null,
     thinking: !!thinking,
+    custom_mode: !!template.isCustomBlank,
   };
 
   let res: Response;
@@ -127,6 +128,7 @@ export async function askAssistantStream(
     llm_provider: llmProvider ?? null,
     llm_model: llmModel ?? null,
     thinking: !!thinking,
+    custom_mode: !!template.isCustomBlank,
   };
 
   let res: Response;

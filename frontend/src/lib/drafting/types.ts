@@ -116,6 +116,8 @@ export interface DraftTemplate {
   aiSuggestions?: string[];
   /** Tên mặc định của bản nháp theo nội dung đã điền */
   draftTitle?: (values: FieldValues) => string | undefined;
+  /** Mẫu phôi trắng tự soạn thảo (hiển thị card dấu + và chỉ dùng Gemini) */
+  isCustomBlank?: boolean;
 }
 
 // ── Bản nháp & trò chuyện với AI ─────────────────────────────────
