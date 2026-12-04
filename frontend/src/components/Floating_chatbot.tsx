@@ -163,12 +163,12 @@ export const Floating_chatbot: React.FC<FloatingChatbotProps> = ({
   };
 
   const toggleThinkingMsg = (msg: PopupMessage) => {
-    const open = msg.id in thinkingOpenMap ? thinkingOpenMap[msg.id] : !!msg.isStreaming;
+    const open = msg.id in thinkingOpenMap ? thinkingOpenMap[msg.id] : (!!msg.isStreaming && !msg.content);
     setThinkingOpenMap((prev) => ({ ...prev, [msg.id]: !open }));
   };
 
   const isThinkingOpen = (msg: PopupMessage) =>
-    msg.id in thinkingOpenMap ? thinkingOpenMap[msg.id] : !!msg.isStreaming;
+    msg.id in thinkingOpenMap ? thinkingOpenMap[msg.id] : (!!msg.isStreaming && !msg.content);
 
   const handleSend = async (overrideText?: string) => {
     const raw = (overrideText ?? input).trim();
@@ -463,66 +463,71 @@ export const Floating_chatbot: React.FC<FloatingChatbotProps> = ({
                         <p className="whitespace-pre-wrap">{msg.content}</p>
                       </div>
                     ) : (
-                      <div className="w-full rounded-2xl rounded-tl-sm border border-slate-200 bg-white p-3 text-xs leading-relaxed text-[#0F172A] shadow-xs">
-                        {msg.thinkingContent && (
-                          <div className="mb-2 rounded-lg border border-violet-200/80 bg-violet-50/60">
-                            <button
-                              type="button"
-                              onClick={() => toggleThinkingMsg(msg)}
-                              className="flex w-full items-center justify-between px-2.5 py-1.5 text-[11px] font-semibold text-violet-700 cursor-pointer"
-                            >
-                              <span className="flex items-center gap-1.5">
-                                <Brain className={cn('size-3', msg.isStreaming && !msg.content && 'animate-pulse')} />
-                                <span>
-                                  {msg.isStreaming && !msg.content
-                                    ? 'Đang suy nghĩ (Thinking)...'
-                                    : 'Quá trình suy nghĩ'}
-                                </span>
-                              </span>
-                              {isThinkingOpen(msg) ? (
-                                <ChevronDown className="size-3" />
-                              ) : (
-                                <ChevronRight className="size-3" />
+                      <>
+                        <div className="w-full rounded-2xl rounded-tl-sm border border-slate-200 bg-white p-3 text-xs leading-relaxed text-[#0F172A] shadow-xs">
+                          {msg.content ? (
+                            <div className={cn('space-y-2', msg.isStreaming && 'typing-cursor')}>
+                              <ReactMarkdown
+                                remarkPlugins={[remarkGfm]}
+                                components={{
+                                  p: ({ children }) => <p className="mb-2 last:mb-0 leading-relaxed">{children}</p>,
+                                  strong: ({ children }) => <strong className="font-semibold text-[#0F172A]">{children}</strong>,
+                                  ul: ({ children }) => <ul className="list-disc list-inside space-y-1 my-1">{children}</ul>,
+                                  ol: ({ children }) => <ol className="list-decimal list-inside space-y-1 my-1">{children}</ol>,
+                                  li: ({ children }) => <li className="leading-relaxed">{children}</li>,
+                                  code: ({ children }) => (
+                                    <code className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[11px] text-[#2563EB]">
+                                      {children}
+                                    </code>
+                                  ),
+                                }}
+                              >
+                                {msg.content}
+                              </ReactMarkdown>
+                            </div>
+                          ) : (
+                            <Thinking_indicator className="text-xs" />
+                          )}
+                        </div>
+
+                        {(msg.thinkingContent || (msg.modelUsed && !msg.isStreaming)) && (
+                          <div className="mt-1.5 w-full px-1 space-y-1.5 text-[11px] text-slate-500">
+                            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                              {msg.thinkingContent && (
+                                <button
+                                  type="button"
+                                  onClick={() => toggleThinkingMsg(msg)}
+                                  className="inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-slate-700 transition-colors cursor-pointer"
+                                >
+                                  <Brain className={cn('size-3', msg.isStreaming && !msg.content && 'animate-pulse')} />
+                                  <span>
+                                    {msg.isStreaming && !msg.content
+                                      ? 'Đang suy nghĩ (Thinking)...'
+                                      : 'Đã suy nghĩ (Thinking)'}
+                                  </span>
+                                  {isThinkingOpen(msg) ? (
+                                    <ChevronDown className="size-3" />
+                                  ) : (
+                                    <ChevronRight className="size-3" />
+                                  )}
+                                </button>
                               )}
-                            </button>
-                            {isThinkingOpen(msg) && (
-                              <div className="max-h-40 overflow-y-auto border-t border-violet-200/60 px-2.5 py-2 text-[11px] text-slate-600 whitespace-pre-wrap leading-relaxed">
+
+                              {msg.modelUsed && !msg.isStreaming && (
+                                <span className="font-mono text-[10px] text-slate-400">
+                                  {msg.modelUsed}
+                                </span>
+                              )}
+                            </div>
+
+                            {msg.thinkingContent && isThinkingOpen(msg) && (
+                              <div className="max-h-40 overflow-y-auto border-l-2 border-slate-200 pl-2.5 py-0.5 text-[11px] text-slate-500 whitespace-pre-wrap leading-relaxed">
                                 {msg.thinkingContent}
                               </div>
                             )}
                           </div>
                         )}
-
-                        {msg.content ? (
-                          <div className={cn('space-y-2', msg.isStreaming && 'typing-cursor')}>
-                            <ReactMarkdown
-                              remarkPlugins={[remarkGfm]}
-                              components={{
-                                p: ({ children }) => <p className="mb-2 last:mb-0 leading-relaxed">{children}</p>,
-                                strong: ({ children }) => <strong className="font-semibold text-[#0F172A]">{children}</strong>,
-                                ul: ({ children }) => <ul className="list-disc list-inside space-y-1 my-1">{children}</ul>,
-                                ol: ({ children }) => <ol className="list-decimal list-inside space-y-1 my-1">{children}</ol>,
-                                li: ({ children }) => <li className="leading-relaxed">{children}</li>,
-                                code: ({ children }) => (
-                                  <code className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[11px] text-[#2563EB]">
-                                    {children}
-                                  </code>
-                                ),
-                              }}
-                            >
-                              {msg.content}
-                            </ReactMarkdown>
-                          </div>
-                        ) : (
-                          <Thinking_indicator className="text-xs" />
-                        )}
-
-                        {msg.modelUsed && !msg.isStreaming && (
-                          <div className="mt-2 border-t border-slate-100 pt-1.5 text-[10px] font-mono text-slate-400">
-                            {msg.modelUsed}
-                          </div>
-                        )}
-                      </div>
+                      </>
                     )}
                   </div>
                 ))}

@@ -7,7 +7,7 @@ import type { AssistantStatus } from '@/lib/drafting/ai-service';
 import type { ChatMessage, DraftTemplate, FieldEdit, FieldValue, FieldValues } from '@/lib/drafting/types';
 import { editStatus, type EditStatus } from '@/lib/drafting/use-draft-state';
 import { inlineText } from '@/lib/drafting/document';
-import { LLM_MODEL_OPTIONS, getLlmModelOption, type LlmModelOption } from '@/lib/llm-options';
+import { GEMINI_DRAFTING_MODELS, LLM_MODEL_OPTIONS, getLlmModelOption, type LlmModelOption } from '@/lib/llm-options';
 
 // Khung trò chuyện với trợ lý soạn thảo. AI sửa thẳng vào biểu mẫu; mỗi tin của AI kèm danh sách
 // ô đã đổi (cũ → mới) để người dùng hoàn tác / áp dụng lại từng ô hoặc cả lượt.
@@ -83,7 +83,8 @@ export const Assistant_panel: React.FC<AssistantPanelProps> = ({
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const available = !!status?.available;
   const focus = template.fields.find((f) => f.id === activeField);
-  const selectedModel = getLlmModelOption(modelId);
+  const modelOptions = template.isCustomBlank ? GEMINI_DRAFTING_MODELS : LLM_MODEL_OPTIONS;
+  const selectedModel = getLlmModelOption(modelId, modelOptions);
 
   // Nội dung đặt sẵn mới → thay vào ô nhập (điều chỉnh state ngay khi render, không qua effect)
   const [seenPrefill, setSeenPrefill] = useState(prefill);
@@ -163,7 +164,11 @@ export const Assistant_panel: React.FC<AssistantPanelProps> = ({
       <div ref={listRef} className="lib-scroll min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-5">
         {chat.length === 0 && (
           <div className="dp-fade">
-            <p className="text-sm leading-relaxed text-slate-600">Kể sự việc, trợ lý sẽ điền vào đúng ô trên biểu mẫu.</p>
+            <p className="text-sm leading-relaxed text-slate-600">
+              {template.isCustomBlank
+                ? 'Mô tả loại văn bản hoặc bố cục bạn muốn soạn, trợ lý Gemini sẽ dựng trực tiếp lên phôi văn bản.'
+                : 'Kể sự việc, trợ lý sẽ điền vào đúng ô trên biểu mẫu.'}
+            </p>
             {available && template.aiSuggestions && (
               <div className="mt-5 space-y-2">
                 {template.aiSuggestions.map((s, i) => (
@@ -224,8 +229,16 @@ export const Assistant_panel: React.FC<AssistantPanelProps> = ({
         {!available && status !== null ? (
           <div className="dp-fade rounded-xl bg-slate-50 px-3.5 py-3 text-sm text-slate-600">
             <p>
-              Trợ lý cần backend và <span className="font-semibold text-[#0F172A]">{selectedModel.engineTag}</span> đang chạy
-              {selectedModel.provider === 'ollama' ? ' (model qwen3:4b)' : ''}. Bạn vẫn điền và xuất văn bản bình thường.
+              {selectedModel.provider === 'gemini' ? (
+                <>
+                  Trợ lý cần backend đang chạy và cấu hình <span className="font-semibold text-[#0F172A]">GEMINI_API_KEY</span>. Bạn vẫn tự soạn và xuất văn bản bình thường.
+                </>
+              ) : (
+                <>
+                  Trợ lý cần backend và <span className="font-semibold text-[#0F172A]">{selectedModel.engineTag}</span> đang chạy
+                  {selectedModel.provider === 'ollama' ? ' (model qwen3:4b)' : ''}. Bạn vẫn điền và xuất văn bản bình thường.
+                </>
+              )}
             </p>
             {status.detail && (
               <p className="mt-1 text-xs text-slate-500">{status.detail}</p>
@@ -288,17 +301,17 @@ export const Assistant_panel: React.FC<AssistantPanelProps> = ({
           </>
         )}
 
-        {/* Thanh chọn Model & chế độ Thinking (luôn hiển thị để chuyển nhanh giữa LM Studio và Ollama) */}
+        {/* Thanh chọn Model: chỉ hiển thị Gemini cho văn bản tự soạn thảo; mẫu chuẩn dùng LM Studio / Ollama */}
         <div className="flex items-center justify-between gap-2 pt-0.5">
           <label className="inline-flex min-w-0 flex-1 items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs text-slate-700 hover:border-slate-300">
             <Cpu className="size-3.5 shrink-0 text-[#2563EB]" />
             <select
               aria-label="Chọn mô hình AI soạn thảo"
-              value={modelId}
+              value={selectedModel.id}
               onChange={(e) => onChangeModel(e.target.value as LlmModelOption['id'])}
               className="w-full truncate bg-transparent text-xs font-medium focus:outline-none cursor-pointer"
             >
-              {LLM_MODEL_OPTIONS.map((opt) => (
+              {modelOptions.map((opt) => (
                 <option key={opt.id} value={opt.id}>
                   {opt.label}
                 </option>

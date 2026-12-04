@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { AlertCircle, LogIn, RefreshCw, Trash2, X } from 'lucide-react';
+import { AlertCircle, LogIn, Plus, RefreshCw, Trash2, X } from 'lucide-react';
 import { Header } from '@/components/header';
 import { Button, cn } from '@/components/ui/button';
 import { Paper } from '@/components/drafting/Paper';
@@ -8,7 +8,7 @@ import { Login_gate_provider } from '@/components/Login_gate_provider';
 import { useAuth } from '@/lib/auth-context';
 import { useRequireLogin } from '@/lib/login-gate';
 import { formatRelativeTime } from '@/lib/community-service';
-import { TEMPLATES, getTemplate } from '@/lib/drafting/templates';
+import { CUSTOM_BLANK_TEMPLATE, TEMPLATES, getTemplate } from '@/lib/drafting/templates';
 import { draftService, newDraftPath } from '@/lib/drafting/draft-service';
 import { isFilled, normalizeValues } from '@/lib/drafting/values';
 import type { DraftSummary, DraftTemplate, FieldValues } from '@/lib/drafting/types';
@@ -128,6 +128,11 @@ const DraftingHome: React.FC = () => {
             {visibleTemplates.map((t, i) => (
               <Template_card key={t.id} template={t} onStart={() => start(t)} style={{ animationDelay: `${i * 60}ms` }} />
             ))}
+            <Blank_template_card
+              template={CUSTOM_BLANK_TEMPLATE}
+              onStart={() => start(CUSTOM_BLANK_TEMPLATE)}
+              style={{ animationDelay: `${visibleTemplates.length * 60}ms` }}
+            />
           </div>
 
           {!user && !authLoading && (
@@ -219,6 +224,25 @@ const Template_card: React.FC<{ template: DraftTemplate; onStart: () => void; st
     <Thumbnail template={template} values={EMPTY_VALUES} />
     <h3 className="mt-3 truncate font-bold text-[#0F172A] transition-colors group-hover:text-[#2563EB]">{template.title}</h3>
     <p className="mt-0.5 truncate text-sm text-slate-500">{template.source.kind === 'official' ? template.source.code : 'Mẫu tham khảo'}</p>
+  </button>
+);
+
+const Blank_template_card: React.FC<{ template: DraftTemplate; onStart: () => void; style?: React.CSSProperties }> = ({ template, onStart, style }) => (
+  <button type="button" onClick={onStart} title={template.description} style={style} className="community-rise group min-w-0 text-left cursor-pointer">
+    <div className="dp-thumb relative flex h-56 items-center justify-center overflow-hidden rounded-xl border border-dashed border-slate-300 bg-white transition-all duration-300 group-hover:border-[#2563EB] group-hover:bg-blue-50/20">
+      <div className="flex h-44 w-32 flex-col items-center justify-center rounded-md border border-slate-200/90 bg-white shadow-sm transition-all duration-300 ease-out group-hover:-translate-y-1.5 group-hover:shadow-md">
+        <div className="flex size-11 items-center justify-center rounded-full border border-slate-200 bg-slate-50 text-slate-500 transition-colors group-hover:border-[#2563EB]/30 group-hover:bg-[#2563EB]/10 group-hover:text-[#2563EB]">
+          <Plus className="size-6" strokeWidth={1.75} />
+        </div>
+        <span className="mt-2.5 text-[11px] font-medium text-slate-400 group-hover:text-[#2563EB]">
+          Tài liệu trống
+        </span>
+      </div>
+    </div>
+    <h3 className="mt-3 truncate font-bold text-[#0F172A] transition-colors group-hover:text-[#2563EB]">
+      {template.title}
+    </h3>
+    <p className="mt-0.5 truncate text-sm text-slate-500">Phôi trắng · Trợ lý Gemini</p>
   </button>
 );
 

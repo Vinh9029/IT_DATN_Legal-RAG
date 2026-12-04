@@ -14,6 +14,7 @@ import { hopDongDatCoc } from './hop-dong-dat-coc';
 import { hopDongVayTien } from './hop-dong-vay-tien';
 import { hopDongThueNha } from './hop-dong-thue-nha';
 import { bienBanThanhLyHopDong } from './bien-ban-thanh-ly-hop-dong';
+import { tuSoanThao } from './tu-soan-thao';
 
 // Thêm biểu mẫu = viết một file cạnh đây (ghép từ parts.ts) rồi thêm vào danh sách.
 // Thứ tự trong danh sách = thứ tự hiển thị trên trang chọn mẫu.
@@ -35,7 +36,9 @@ export const TEMPLATES: DraftTemplate[] = [
   bienBanThanhLyHopDong,
 ];
 
-const byId = new Map(TEMPLATES.map((t) => [t.id, t]));
+export const CUSTOM_BLANK_TEMPLATE: DraftTemplate = tuSoanThao;
+
+const byId = new Map([...TEMPLATES, tuSoanThao].map((t) => [t.id, t]));
 
 export const getTemplate = (id: string): DraftTemplate | undefined => byId.get(id);
 

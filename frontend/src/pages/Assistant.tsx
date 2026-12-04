@@ -6,6 +6,7 @@ import { Brand_mark } from '@/components/Brand_mark';
 import { Button } from '@/components/ui/button';
 import { Legal_disclaimer } from '@/components/Legal_disclaimer';
 import { Status_badge } from '@/components/Status_badge';
+import { Citation_report } from '@/components/Citation_report';
 import { Thinking_indicator } from '@/components/Thinking_indicator';
 import { Profile_modal } from '@/components/Profile_modal';
 import { useAuth } from '@/lib/auth-context';
@@ -140,13 +141,13 @@ export const Assistant: React.FC = () => {
     localStorage.setItem('luuhanh_thinking_enabled', String(nextVal));
   };
 
-  const toggleThinkingMsg = (msg: { id: string; isStreaming?: boolean }) => {
-    const currentlyOpen = msg.id in thinkingOpenMap ? thinkingOpenMap[msg.id] : !!msg.isStreaming;
+  const toggleThinkingMsg = (msg: { id: string; isStreaming?: boolean; content?: string }) => {
+    const currentlyOpen = msg.id in thinkingOpenMap ? thinkingOpenMap[msg.id] : (!!msg.isStreaming && !msg.content);
     setThinkingOpenMap((prev) => ({ ...prev, [msg.id]: !currentlyOpen }));
   };
 
-  const isThinkingOpen = (msg: { id: string; isStreaming?: boolean }) =>
-    msg.id in thinkingOpenMap ? thinkingOpenMap[msg.id] : !!msg.isStreaming;
+  const isThinkingOpen = (msg: { id: string; isStreaming?: boolean; content?: string }) =>
+    msg.id in thinkingOpenMap ? thinkingOpenMap[msg.id] : (!!msg.isStreaming && !msg.content);
 
   // Detect leading "/..." token while typing before space
   const trimmedInput = inputQuery.trimStart();
@@ -386,6 +387,10 @@ export const Assistant: React.FC = () => {
 
     const effectiveThinking = selectedModel.supportsNativeThinking && thinkingEnabled;
     const parentMsg = currentThread.messages.find(m => m.id === activeBranchMsgId);
+    const branchHistory = (parentMsg?.branch?.messages || [])
+      .filter(m => !m.isStreaming && m.id !== aiSubMsgId && m.id !== userSubMsg.id && m.content.trim())
+      .slice(-14)
+      .map(m => ({ role: m.sender as 'user' | 'assistant', content: m.content }));
     const contextPrompt = `[Ngữ cảnh phản hồi pháp lý: "${parentMsg?.content.substring(0, 300)}..."]\n\nCâu hỏi tiếp nối: ${query}`;
 
     await streamLegalAnswer(
@@ -459,6 +464,8 @@ export const Assistant: React.FC = () => {
         llmProvider: selectedModel.provider,
         llmModel: selectedModel.model,
         thinking: effectiveThinking,
+        history: branchHistory,
+        sessionId: `${currentThread.id}:${activeBranchMsgId}`,
       }
     );
   };
@@ -514,6 +521,11 @@ export const Assistant: React.FC = () => {
     let currentMessages = [...(updatedThread?.messages || currentThread.messages), initialAssistantMsg];
     setCurrentThread(prev => prev ? { ...prev, messages: currentMessages } : null);
     setIsGenerating(true);
+
+    const threadHistory = (updatedThread?.messages || currentThread.messages)
+      .filter(m => !m.isStreaming && m.id !== userMsg.id && m.content.trim())
+      .slice(-14)
+      .map(m => ({ role: m.sender as 'user' | 'assistant', content: m.content }));
 
     abortControllerRef.current = new AbortController();
 
@@ -581,6 +593,8 @@ export const Assistant: React.FC = () => {
         llmProvider: selectedModel.provider,
         llmModel: selectedModel.model,
         thinking: selectedModel.supportsNativeThinking && thinkingEnabled,
+        history: threadHistory,
+        sessionId: currentThread.id,
       }
     );
   };
@@ -1109,79 +1123,6 @@ export const Assistant: React.FC = () => {
                     <p className="whitespace-pre-wrap">{msg.content}</p>
                   ) : (
                     <div className={msg.isStreaming && msg.content ? 'typing-cursor' : ''}>
-                      {/* TOOL CALLS / SLASH COMMAND RESULTS */}
-                      {msg.toolCalls && msg.toolCalls.length > 0 && (
-                        <div className="mb-3 space-y-2 rounded-xl border border-blue-200/70 dark:border-blue-900/60 bg-blue-50/50 dark:bg-blue-950/30 p-3 text-xs">
-                          {msg.toolCalls.map((tc, tcIdx) => (
-                            <div key={tcIdx} className="space-y-1.5">
-                              <div className="flex flex-wrap items-center gap-1.5 font-semibold text-[#2563EB]">
-                                <Globe className="size-3.5" />
-                                <span>{tc.label || tc.tool}</span>
-                                {tc.command && (
-                                  <span className="rounded bg-[#2563EB]/10 px-1.5 py-0.5 font-mono text-[11px]">
-                                    {tc.command}
-                                  </span>
-                                )}
-                                {tc.query && (
-                                  <span className="text-slate-500 dark:text-slate-400 font-normal truncate max-w-[260px]">
-                                    "{tc.query}"
-                                  </span>
-                                )}
-                              </div>
-                              {tc.results && tc.results.length > 0 ? (
-                                <div className="flex flex-wrap gap-1.5">
-                                  {tc.results.map((item, rIdx) => (
-                                    <a
-                                      key={rIdx}
-                                      href={item.url}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-[11px] text-slate-700 dark:text-slate-200 hover:border-[#2563EB] hover:text-[#2563EB] transition-colors max-w-[260px]"
-                                      title={item.snippet || item.url}
-                                    >
-                                      <span className="truncate">{item.title || item.url}</span>
-                                      <ExternalLink className="size-3 shrink-0 opacity-70" />
-                                    </a>
-                                  ))}
-                                </div>
-                              ) : (
-                                <p className="text-[11px] text-slate-500 italic">Không có kết quả trực tuyến trả về.</p>
-                              )}
-                            </div>
-                          ))}
-                        </div>
-                      )}
-
-                      {/* COLLAPSIBLE THINKING TRACE (LIVE DURING INFERENCE & AFTER COMPLETION) */}
-                      {msg.thinkingContent && (
-                        <div className="mb-3 rounded-xl border border-violet-200/80 dark:border-violet-900/60 bg-violet-50/50 dark:bg-violet-950/30">
-                          <button
-                            type="button"
-                            onClick={() => toggleThinkingMsg(msg)}
-                            className="flex w-full items-center justify-between px-3 py-2 text-xs font-semibold text-violet-700 dark:text-violet-300 cursor-pointer"
-                          >
-                            <span className="flex items-center gap-1.5">
-                              <Brain className={`size-3.5 ${msg.isStreaming && !msg.content ? 'animate-pulse' : ''}`} />
-                              <span>
-                                {msg.isStreaming && !msg.content
-                                  ? 'Đang suy nghĩ (Thinking)...'
-                                  : 'Quá trình suy nghĩ (Thinking)'}
-                              </span>
-                            </span>
-                            {isThinkingOpen(msg) ? (
-                              <ChevronDown className="size-3.5" />
-                            ) : (
-                              <ChevronRight className="size-3.5" />
-                            )}
-                          </button>
-                          {isThinkingOpen(msg) && (
-                            <div className="border-t border-violet-200/60 dark:border-violet-900/50 px-3 py-2.5 text-xs text-slate-600 dark:text-slate-300 whitespace-pre-wrap leading-relaxed max-h-64 overflow-y-auto">
-                              {msg.thinkingContent}
-                            </div>
-                          )}
-                        </div>
-                      )}
-
                       {msg.content ? (
                         renderMarkdownContent(msg.content)
                       ) : (
@@ -1189,11 +1130,9 @@ export const Assistant: React.FC = () => {
                         <Thinking_indicator className="text-sm" />
                       )}
 
-                      {msg.modelUsed && !msg.isStreaming && (
-                        <div className="mt-2 flex items-center gap-1.5 text-[11px] font-mono text-slate-400">
-                          <Cpu className="size-3" />
-                          <span>{msg.modelUsed}</span>
-                        </div>
+                      {/* STAGE 6: KIỂM CHỨNG TRÍCH DẪN */}
+                      {!msg.isStreaming && msg.verboseInfo?.citationReport && (
+                        <Citation_report report={msg.verboseInfo.citationReport} isDark={isDark} />
                       )}
 
                       {/* VERBOSE DEVELOPER MODE ACCORDION */}
@@ -1394,6 +1333,102 @@ export const Assistant: React.FC = () => {
                     </div>
                   )}
                 </div>
+
+                {/* BELOW-CARD CHATGPT-STYLE MUTED METADATA: THINKING MODE, SLASH COMMANDS & MODEL */}
+                {msg.sender === 'assistant' &&
+                  (msg.thinkingContent || (msg.toolCalls && msg.toolCalls.length > 0) || (msg.modelUsed && !msg.isStreaming)) && (
+                    <div className={`mt-2 w-full px-1 space-y-2 text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                        {msg.thinkingContent && (
+                          <button
+                            type="button"
+                            onClick={() => toggleThinkingMsg(msg)}
+                            className={`inline-flex items-center gap-1.5 text-xs transition-colors cursor-pointer ${
+                              isDark ? 'text-slate-400 hover:text-slate-200' : 'text-slate-500 hover:text-slate-700'
+                            }`}
+                          >
+                            <Brain className={`size-3.5 ${msg.isStreaming && !msg.content ? 'animate-pulse' : ''}`} />
+                            <span>
+                              {msg.isStreaming && !msg.content
+                                ? 'Đang suy nghĩ (Thinking)...'
+                                : 'Đã suy nghĩ (Thinking)'}
+                            </span>
+                            {isThinkingOpen(msg) ? (
+                              <ChevronDown className="size-3.5" />
+                            ) : (
+                              <ChevronRight className="size-3.5" />
+                            )}
+                          </button>
+                        )}
+
+                        {msg.toolCalls && msg.toolCalls.length > 0 && msg.toolCalls.map((tc, tcIdx) => (
+                          <div key={tcIdx} className="inline-flex flex-wrap items-center gap-1.5 text-xs">
+                            <Globe className="size-3.5 shrink-0 opacity-80" />
+                            <span>{tc.label || tc.tool}</span>
+                            {tc.command && (
+                              <code className={`rounded px-1.5 py-0.5 font-mono text-[11px] ${
+                                isDark ? 'bg-slate-800/80 text-slate-400' : 'bg-slate-100 text-slate-500'
+                              }`}>
+                                {tc.command}
+                              </code>
+                            )}
+                            {tc.query && (
+                              <span className={`truncate max-w-[240px] ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>
+                                "{tc.query}"
+                              </span>
+                            )}
+                          </div>
+                        ))}
+
+                        {msg.modelUsed && !msg.isStreaming && (
+                          <span className={`inline-flex items-center gap-1 text-[11px] font-mono ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>
+                            <Cpu className="size-3" />
+                            <span>{msg.modelUsed}</span>
+                          </span>
+                        )}
+                      </div>
+
+                      {msg.thinkingContent && isThinkingOpen(msg) && (
+                        <div className={`border-l-2 pl-3 py-1 text-xs whitespace-pre-wrap leading-relaxed max-h-60 overflow-y-auto ${
+                          isDark ? 'border-slate-700 text-slate-400' : 'border-slate-200 text-slate-500'
+                        }`}>
+                          {msg.thinkingContent}
+                        </div>
+                      )}
+
+                      {msg.toolCalls && msg.toolCalls.length > 0 && (
+                        <div className="space-y-1.5">
+                          {msg.toolCalls.map((tc, tcIdx) => (
+                            tc.results && tc.results.length > 0 ? (
+                              <div key={tcIdx} className="flex flex-wrap gap-1.5">
+                                {tc.results.map((item, rIdx) => (
+                                  <a
+                                    key={rIdx}
+                                    href={item.url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] transition-colors max-w-[260px] ${
+                                      isDark
+                                        ? 'border-slate-800 bg-slate-900/60 text-slate-400 hover:text-slate-200 hover:border-slate-700'
+                                        : 'border-slate-200/80 bg-slate-50/70 text-slate-500 hover:text-slate-800 hover:border-slate-300'
+                                    }`}
+                                    title={item.snippet || item.url}
+                                  >
+                                    <span className="truncate">{item.title || item.url}</span>
+                                    <ExternalLink className="size-3 shrink-0 opacity-70" />
+                                  </a>
+                                ))}
+                              </div>
+                            ) : (
+                              <p key={tcIdx} className="text-[11px] text-slate-400 italic">
+                                Không có kết quả trực tuyến trả về.
+                              </p>
+                            )
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
               </div>
 
               {/* USER AVATAR (LOAD GOOGLE PROFILE PICTURE OR SUPABASE STORAGE AVATAR) */}
@@ -1768,26 +1803,6 @@ export const Assistant: React.FC = () => {
                       <p className="whitespace-pre-wrap">{subMsg.content}</p>
                     ) : (
                       <div className={subMsg.isStreaming && subMsg.content ? 'typing-cursor' : ''}>
-                        {subMsg.thinkingContent && (
-                          <div className="mb-2 rounded-lg border border-violet-200/80 dark:border-violet-900/60 bg-violet-50/50 dark:bg-violet-950/30">
-                            <button
-                              type="button"
-                              onClick={() => toggleThinkingMsg(subMsg)}
-                              className="flex w-full items-center justify-between px-2.5 py-1.5 text-xs font-semibold text-violet-700 dark:text-violet-300 cursor-pointer"
-                            >
-                              <span className="flex items-center gap-1.5">
-                                <Brain className={`size-3 ${subMsg.isStreaming && !subMsg.content ? 'animate-pulse' : ''}`} />
-                                <span>{subMsg.isStreaming && !subMsg.content ? 'Đang suy nghĩ...' : 'Quá trình suy nghĩ'}</span>
-                              </span>
-                              {isThinkingOpen(subMsg) ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
-                            </button>
-                            {isThinkingOpen(subMsg) && (
-                              <div className="border-t border-violet-200/60 dark:border-violet-900/50 px-2.5 py-2 text-xs text-slate-600 dark:text-slate-300 whitespace-pre-wrap leading-relaxed max-h-48 overflow-y-auto">
-                                {subMsg.thinkingContent}
-                              </div>
-                            )}
-                          </div>
-                        )}
                         {subMsg.content ? (
                           renderMarkdownContent(subMsg.content)
                         ) : (
@@ -1796,6 +1811,71 @@ export const Assistant: React.FC = () => {
                       </div>
                     )}
                   </div>
+
+                  {/* BELOW-CARD MUTED METADATA FOR SUB-THREAD */}
+                  {subMsg.sender === 'assistant' && (subMsg.thinkingContent || (subMsg.toolCalls && subMsg.toolCalls.length > 0)) && (
+                    <div className={`mt-1.5 max-w-[90%] px-1 space-y-1.5 text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                        {subMsg.thinkingContent && (
+                          <button
+                            type="button"
+                            onClick={() => toggleThinkingMsg(subMsg)}
+                            className={`inline-flex items-center gap-1 text-xs transition-colors cursor-pointer ${
+                              isDark ? 'text-slate-400 hover:text-slate-200' : 'text-slate-500 hover:text-slate-700'
+                            }`}
+                          >
+                            <Brain className={`size-3 ${subMsg.isStreaming && !subMsg.content ? 'animate-pulse' : ''}`} />
+                            <span>{subMsg.isStreaming && !subMsg.content ? 'Đang suy nghĩ...' : 'Đã suy nghĩ (Thinking)'}</span>
+                            {isThinkingOpen(subMsg) ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
+                          </button>
+                        )}
+
+                        {subMsg.toolCalls && subMsg.toolCalls.length > 0 && subMsg.toolCalls.map((tc, tcIdx) => (
+                          <div key={tcIdx} className="inline-flex flex-wrap items-center gap-1 text-xs">
+                            <Globe className="size-3 shrink-0 opacity-80" />
+                            <span>{tc.label || tc.tool}</span>
+                            {tc.command && (
+                              <code className={`rounded px-1 py-0.5 font-mono text-[10px] ${
+                                isDark ? 'bg-slate-800/80 text-slate-400' : 'bg-slate-100 text-slate-500'
+                              }`}>
+                                {tc.command}
+                              </code>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+
+                      {subMsg.thinkingContent && isThinkingOpen(subMsg) && (
+                        <div className={`border-l-2 pl-2.5 py-0.5 text-xs whitespace-pre-wrap leading-relaxed max-h-48 overflow-y-auto ${
+                          isDark ? 'border-slate-700 text-slate-400' : 'border-slate-200 text-slate-500'
+                        }`}>
+                          {subMsg.thinkingContent}
+                        </div>
+                      )}
+
+                      {subMsg.toolCalls && subMsg.toolCalls.length > 0 && (
+                        <div className="flex flex-wrap gap-1">
+                          {subMsg.toolCalls.flatMap((tc) => tc.results || []).map((item, rIdx) => (
+                            <a
+                              key={rIdx}
+                              href={item.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] transition-colors max-w-[220px] ${
+                                isDark
+                                  ? 'border-slate-800 bg-slate-900/60 text-slate-400 hover:text-slate-200 hover:border-slate-700'
+                                  : 'border-slate-200/80 bg-slate-50/70 text-slate-500 hover:text-slate-800 hover:border-slate-300'
+                              }`}
+                              title={item.snippet || item.url}
+                            >
+                              <span className="truncate">{item.title || item.url}</span>
+                              <ExternalLink className="size-2.5 shrink-0 opacity-70" />
+                            </a>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               ))
             )}
