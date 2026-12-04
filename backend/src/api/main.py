@@ -26,6 +26,7 @@ app.add_middleware(
 
 from src.api.routers import query
 from src.api.routers import drafting
+from src.api.routers import quick_chat
 
 @app.get("/api/health")
 async def health_check():
@@ -33,6 +34,7 @@ async def health_check():
 
 app.include_router(query.router, prefix="/api", tags=["rag"])
 app.include_router(drafting.router, prefix="/api", tags=["drafting"])
+app.include_router(quick_chat.router, prefix="/api", tags=["quick-chat"])
 
 @app.on_event("startup")
 async def startup_event():

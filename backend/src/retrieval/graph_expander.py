@@ -1,6 +1,7 @@
-from neo4j import GraphDatabase
 from loguru import logger
 from typing import List
+
+from src.utils.neo4j_client import create_neo4j_driver
 
 class GraphExpander:
     def __init__(self, uri: str, user: str, password: str):
@@ -12,7 +13,7 @@ class GraphExpander:
 
     def _connect(self):
         try:
-            self.driver = GraphDatabase.driver(self.uri, auth=(self.user, self.password))
+            self.driver = create_neo4j_driver(self.uri, self.user, self.password)
             logger.info("Kết nối Neo4j thành công.")
         except Exception as e:
             logger.error(f"Lỗi kết nối Neo4j: {e}")

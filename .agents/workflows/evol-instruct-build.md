@@ -15,9 +15,9 @@ description: "Roadmap kết nối Evol-Instruct + QA Specificity → RAG Pipelin
 | Thành phần | Quyết định |
 |---|---|
 | **Corpus RAG** | Toàn bộ 171k văn bản — `th1nhng0/vietnamese-legal-documents` (HF) |
-| **Vector DB** | Qdrant local Docker (primary/dev) + Pinecone (cloud, tùy chọn) |
+| **Vector DB** | Qdrant Cloud / Qdrant local Docker (primary/dev) + Pinecone (cloud, tùy chọn) |
 | **Sparse** | BM25 local `.pkl` |
-| **Graph DB** | Neo4j local Docker |
+| **Graph DB** | Neo4j Aura (`neo4j+s://` qua `neo4j_client.py`) / Neo4j local Docker |
 | **Routing Classifier** | ✅ Fine-tune `vinai/phobert-base-v2` QLoRA — `backend/models/routing_classifier/` |
 | **Query Evolver** | ✅ Tích hợp IRAC rewriting + RoutingClassifier → `evolved_query` + `specificity` |
 
@@ -183,11 +183,11 @@ Dùng `backend/data/qa_pairs/final/test.json` để đo hiệu quả:
   script 14 (eval Recall@K, MRR) → báo cáo Research Gap #2
      │
      ▼
-[ 🔜 Chưa làm] Phase 4: Stage 5 Generator
-  Fine-tune LLM sinh câu trả lời IRAC (sẽ làm sau khi có kết quả ablation)
+[ ✅ Xong] Phase 4: Stage 5 Generator & Web Tools
+  generator.py (LM Studio + Ollama qwen3:4b Thinking + Gemini) & web_tools.py (slash commands)
      │
      ▼
-[Hoàn chỉnh] RAG 5-stage online: FastAPI /api/query
+[Hoàn chỉnh] RAG 5-stage online: FastAPI /api/query & /api/query/stream (SSE)
 ```
 
 > **Chi tiết RAG 5-stage:** xem workflow `/rag-enhancement`.

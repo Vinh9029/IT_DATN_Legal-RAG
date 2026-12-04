@@ -3,6 +3,7 @@ import time
 import json
 from pathlib import Path
 from fastapi import APIRouter
+from fastapi.responses import StreamingResponse
 from loguru import logger
 
 from src.api.schemas import QueryRequest, QueryResponse, RetrievedChunk
@@ -12,7 +13,13 @@ from src.retrieval.graph_expander import GraphExpander
 from src.retrieval.rrf_fusion import reciprocal_rank_fusion
 from src.retrieval.reranker import CrossEncoderReranker
 from src.retrieval.generator import LegalGenerator
-from src.retrieval.query_evolver import QueryEvolver
+from src.retrieval.query_rewriter import QueryRewriter
+from src.retrieval.web_tools import (
+    execute_slash_command,
+    parse_slash_command,
+    run_llm_tool_calling_round,
+    serialize_tool_calls_for_response,
+)
 try:
     from src.verification.stage import run_citation_stage
 except Exception as _e:  # Stage 6 là phần thêm: lỗi import không được làm sập router
@@ -26,6 +33,7 @@ from config.settings import (
     INDEXES_DIR, PROCESSED_DATA_DIR,
     NEO4J_URI, NEO4J_USER, NEO4J_PASSWORD,
     LLM_BASE_URL, LLM_API_KEY, LLM_MODEL_NAME,
+    OLLAMA_HOST, OLLAMA_MODEL_NAME, OLLAMA_NUM_CTX,
     ANSWER_TEMPERATURE, MAX_TOKENS,
     GEMINI_API_KEY, GEMINI_MODEL,
 )
@@ -56,13 +64,13 @@ _sparse_retriever: SparseRetriever | None = None
 _graph_expander: GraphExpander | None = None
 _reranker: CrossEncoderReranker | None = None
 _generator: LegalGenerator | None = None
-_query_evolver: QueryEvolver | None = None
+_query_rewriter: QueryRewriter | None = None
 _chunks_cache: dict = {}
 
 
 def _get_retrievers():
     global _dense_retriever, _sparse_retriever, _graph_expander
-    global _reranker, _generator, _query_evolver, _chunks_cache
+    global _reranker, _generator, _query_rewriter, _chunks_cache
 
     if _dense_retriever is None:
         logger.info("Initializing all RAG components...")
@@ -96,12 +104,18 @@ def _get_retrievers():
             max_tokens=MAX_TOKENS,
             gemini_api_key=GEMINI_API_KEY,
             gemini_model=GEMINI_MODEL,
+            ollama_host=OLLAMA_HOST,
+            ollama_model=OLLAMA_MODEL_NAME,
+            ollama_num_ctx=OLLAMA_NUM_CTX,
         )
-        # QueryEvolver: dùng cùng LM Studio endpoint với Generator
-        _query_evolver = QueryEvolver(
+        _query_rewriter = QueryRewriter(
             base_url=LLM_BASE_URL,
             api_key=LLM_API_KEY,
             model=LLM_MODEL_NAME,
+            ollama_host=OLLAMA_HOST,
+            ollama_model=OLLAMA_MODEL_NAME,
+            gemini_api_key=GEMINI_API_KEY,
+            gemini_model=GEMINI_MODEL,
         )
 
         # Load chunks vào memory để map content cho dense results
@@ -111,41 +125,58 @@ def _get_retrievers():
                     data = json.loads(line)
                     _chunks_cache[data["chunk_id"]] = data
 
-    return _dense_retriever, _sparse_retriever, _graph_expander, _reranker, _generator, _query_evolver, _chunks_cache
+    return _dense_retriever, _sparse_retriever, _graph_expander, _reranker, _generator, _query_rewriter, _chunks_cache
 
 
-@router.post("/query", response_model=QueryResponse)
-async def query_legal_documents(request: QueryRequest):
-    start_time = time.time()
+def _run_retrieval_pipeline(request: QueryRequest):
+    """Chạy Stage 0 (slash tools) -> Stage 4 (rerank), dùng chung cho /query và /query/stream."""
+    dense_r, sparse_r, graph_r, reranker, generator, rewriter, cache = _get_retrievers()
 
-    dense_r, sparse_r, graph_r, reranker, generator, evolver, cache = _get_retrievers()
+    slash_cmd, clean_query = parse_slash_command(request.query, request.slash_command)
+    effective_query = clean_query or request.query
 
-    # ─── Stage 1: Query Rewriting (rule-based + optional LLM) ─────────────
+    # ─── Stage 0: Slash Command / Web Function Calling ────────────────────
+    extra_web_context = None
+    raw_tool_outputs = []
+    if slash_cmd == "/tools":
+        sel_provider, sel_model = generator._resolve_backend(request.llm_provider, request.llm_model)
+        extra_web_context, raw_tool_outputs = run_llm_tool_calling_round(
+            query=effective_query,
+            provider=sel_provider,
+            model=sel_model,
+            ollama_host=OLLAMA_HOST,
+            lmstudio_client=generator.client,
+        )
+    elif slash_cmd and slash_cmd != "/rag":
+        extra_web_context, raw_tool_outputs = execute_slash_command(slash_cmd, effective_query)
+
+    # ─── Stage 1: PhoBERT Classifier (User Input) + User Prompt Rewrite ─────
     try:
-        evolved = evolver.evolve(request.query)
-        evolved_query = evolved["evolved_query"]
-        specificity = evolved["specificity"]
-        rewrite_mode = evolved.get("rewrite_mode", "rule")
+        rewritten = rewriter.rewrite(
+            effective_query,
+            llm_provider=request.llm_provider,
+            llm_model=request.llm_model,
+        )
+        retrieval_query = rewritten["rewritten_query"]
+        specificity = rewritten["specificity"]
+        rewrite_mode = rewritten.get("rewrite_mode", "rule")
     except Exception as e:
-        # Fallback an toàn nếu QueryEvolver lỗi (RoutingClassifier chưa load, v.v.)
-        logger.warning(f"QueryEvolver lỗi, fallback về query gốc: {e}")
-        evolved_query = request.query
-        specificity = _classify_specificity(evolved_query)
+        logger.warning(f"QueryRewriter lỗi, fallback về query gốc: {e}")
+        retrieval_query = effective_query
+        specificity = _classify_specificity(effective_query)
         rewrite_mode = "fallback"
 
-    # Broad  → Mở rộng phạm vi tìm kiếm (top_k × 4), graph depth=2
-    # Narrow → Tập trung độ chính xác (top_k × 2), graph depth=1
     search_multiplier = 4 if specificity == "broad" else 2
     graph_depth = 2 if specificity == "broad" else 1
     logger.info(
         f"Stage 1 done | rewrite={rewrite_mode} | specificity={specificity} | "
-        f"multiplier={search_multiplier} | evolved='{evolved_query[:80]}'"
+        f"multiplier={search_multiplier} | rewritten='{retrieval_query[:80]}'"
     )
-    # ─── Stage 2A & 2B: Parallel Retrieval ───────────────────
-    sparse_results = sparse_r.search(evolved_query, top_k=request.top_k * search_multiplier)
-    dense_results = dense_r.search(evolved_query, top_k=request.top_k * search_multiplier)
 
-    # Map content vào dense results (Pinecone chỉ trả metadata, không trả content)
+    # ─── Stage 2A & 2B: Parallel Retrieval ───────────────────
+    sparse_results = sparse_r.search(retrieval_query, top_k=request.top_k * search_multiplier)
+    dense_results = dense_r.search(retrieval_query, top_k=request.top_k * search_multiplier)
+
     for res in dense_results:
         cached = cache.get(res["chunk_id"])
         if cached:
@@ -170,37 +201,12 @@ async def query_legal_documents(request: QueryRequest):
 
     # ─── Stage 4: Cross-Encoder Re-ranking ───────────────────
     reranked = reranker.rerank(
-        query=evolved_query,
+        query=retrieval_query,
         chunks=fused,
         top_k=request.top_k
     )
     logger.info(f"Stage 4 (Rerank) done | top_k={len(reranked)}")
 
-    # ─── Stage 5: LLM Generator ───────────────────────────────
-    llm_answer = generator.generate(
-        query=request.query,
-        chunks=reranked,
-    )
-    if llm_answer:
-        logger.info(f"Stage 5 (Generator) done | answer_len={len(llm_answer)} chars")
-    else:
-        logger.warning("Stage 5 (Generator) returned None — LLM không khả dụng hoặc context rỗng.")
-
-    # ─── Stage 6: Citation Verification (+ sửa một lần nếu có trích dẫn sai) ──
-    # Không bao giờ raise: lỗi/tắt → citation_stage=None, câu trả lời Stage 5 giữ nguyên.
-    citation_stage = run_citation_stage(
-        query=request.query,
-        answer=llm_answer,
-        chunks=reranked,
-        generator=generator,
-        reranker=reranker,
-    )
-    llm_answer_original = None
-    if citation_stage:
-        llm_answer_original = citation_stage["original_answer"]
-        llm_answer = citation_stage["final_answer"]
-
-    # ─── Build Response ───────────────────────────────────────
     results = [
         RetrievedChunk(
             chunk_id=doc.get("chunk_id", ""),
@@ -212,11 +218,125 @@ async def query_legal_documents(request: QueryRequest):
         )
         for doc in reranked
     ]
+    tool_calls = serialize_tool_calls_for_response(raw_tool_outputs)
+    return generator, effective_query, reranked, results, extra_web_context, tool_calls
+
+
+def _sse(payload: dict) -> str:
+    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+@router.post("/query/stream")
+def query_legal_documents_stream(request: QueryRequest):
+    """Stream SSE gồm tool_calls, sources, thinking tokens trực tiếp và answer tokens."""
+    def event_stream():
+        start_time = time.time()
+        generator, effective_query, reranked, results, extra_web_context, tool_calls = _run_retrieval_pipeline(request)
+
+        if tool_calls:
+            yield _sse({"type": "tools", "tool_calls": tool_calls})
+
+        yield _sse({
+            "type": "sources",
+            "results": [r.model_dump() for r in results],
+            "time_taken": time.time() - start_time,
+        })
+
+        client_history = [h.model_dump() for h in request.history] if request.history else None
+        for ev in generator.generate_stream_events(
+            query=effective_query,
+            chunks=reranked,
+            llm_provider=request.llm_provider,
+            llm_model=request.llm_model,
+            thinking=request.thinking,
+            extra_system_context=extra_web_context,
+            history=client_history,
+            session_id=request.session_id,
+        ):
+            ev_type = ev.get("type")
+            if ev_type == "thinking":
+                yield _sse({"type": "thinking", "delta": ev.get("delta", "")})
+            elif ev_type == "content":
+                yield _sse({"type": "content", "delta": ev.get("delta", "")})
+            elif ev_type == "done":
+                # Stage 6: kiểm chứng trích dẫn sau khi stream xong. Nếu sửa được,
+                # "answer" của event done là bản đã sửa (frontend lấy answer này làm bản cuối).
+                answer = ev.get("answer")
+                citation_stage = run_citation_stage(
+                    query=effective_query,
+                    answer=answer,
+                    chunks=reranked,
+                    generator=generator,
+                    reranker=_reranker,
+                    session_id=request.session_id,
+                )
+                if citation_stage:
+                    answer = citation_stage["final_answer"]
+                yield _sse({
+                    "type": "done",
+                    "answer": answer,
+                    "citation_report": citation_stage["report"] if citation_stage else None,
+                    "llm_answer_original": citation_stage["original_answer"] if citation_stage else None,
+                    "thinking_content": ev.get("thinking"),
+                    "model_used": f"{ev.get('provider')}/{ev.get('model')}",
+                    "tool_calls": tool_calls,
+                    "time_taken": time.time() - start_time,
+                })
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.post("/query", response_model=QueryResponse)
+async def query_legal_documents(request: QueryRequest):
+    start_time = time.time()
+    generator, effective_query, reranked, results, extra_web_context, tool_calls = _run_retrieval_pipeline(request)
+
+    # ─── Stage 5: LLM Generator ───────────────────────────────
+    client_history = [h.model_dump() for h in request.history] if request.history else None
+    gen_result = generator.generate_detailed(
+        query=effective_query,
+        chunks=reranked,
+        llm_provider=request.llm_provider,
+        llm_model=request.llm_model,
+        thinking=request.thinking,
+        extra_system_context=extra_web_context,
+        history=client_history,
+        session_id=request.session_id,
+    )
+    llm_answer = gen_result.get("answer")
+    thinking_content = gen_result.get("thinking")
+    model_used = f"{gen_result.get('provider')}/{gen_result.get('model')}"
+    if llm_answer:
+        logger.info(f"Stage 5 (Generator) done | model={model_used} | answer_len={len(llm_answer)} chars")
+    else:
+        logger.warning("Stage 5 (Generator) returned None — LLM không khả dụng hoặc context rỗng.")
+
+    # ─── Stage 6: Citation Verification (+ sửa một lần nếu có trích dẫn sai) ──
+    # Không bao giờ raise: lỗi/tắt → citation_stage=None, câu trả lời Stage 5 giữ nguyên.
+    citation_stage = run_citation_stage(
+        query=effective_query,
+        answer=llm_answer,
+        chunks=reranked,
+        generator=generator,
+        reranker=_reranker,
+        session_id=request.session_id,
+    )
+    llm_answer_original = None
+    if citation_stage:
+        llm_answer_original = citation_stage["original_answer"]
+        llm_answer = citation_stage["final_answer"]
 
     return QueryResponse(
         query=request.query,
         results=results,
         llm_answer=llm_answer,
+        thinking_content=thinking_content,
+        model_used=model_used,
+        tool_calls=tool_calls,
         time_taken=time.time() - start_time,
         citation_report=citation_stage["report"] if citation_stage else None,
         llm_answer_original=llm_answer_original,

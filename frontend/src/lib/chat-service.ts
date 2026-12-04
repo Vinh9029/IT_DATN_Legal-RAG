@@ -1,10 +1,33 @@
 import { supabase } from './supabase';
-import type { VerboseRAGInfo, LegalChunk } from './session-store';
+import type { VerboseRAGInfo, LegalChunk, ToolCallInfo } from './session-store';
+import type { LlmProvider } from './llm-options';
+
+export interface StreamAnswerMeta {
+  thinkingContent?: string;
+  modelUsed?: string;
+  toolCalls?: ToolCallInfo[];
+}
+
+export interface ChatHistoryTurn {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+export interface StreamAnswerOptions {
+  llmProvider?: LlmProvider;
+  llmModel?: string;
+  thinking?: boolean;
+  slashCommand?: string;
+  history?: ChatHistoryTurn[];
+  sessionId?: string;
+}
 
 export interface StreamCallbacks {
   onChunk: (chunk: string) => void;
+  onThinkingChunk?: (thinking: string) => void;
+  onToolCalls?: (toolCalls: ToolCallInfo[]) => void;
   onVerboseInfo?: (info: VerboseRAGInfo) => void;
-  onComplete: (fullText: string, verboseInfo?: VerboseRAGInfo) => void;
+  onComplete: (fullText: string, verboseInfo?: VerboseRAGInfo, meta?: StreamAnswerMeta) => void;
   onError: (error: Error) => void;
 }
 
@@ -191,10 +214,12 @@ async function streamFromLMStudio(
         if (jsonStr === '[DONE]') continue;
         try {
           const parsed = JSON.parse(jsonStr);
-          const delta = parsed.choices?.[0]?.delta?.content;
+          const deltaObj = parsed.choices?.[0]?.delta;
+          const delta = deltaObj?.content;
           if (delta) {
             fullText += delta;
-            callbacks.onChunk(fullText);
+            const { clean } = splitThinkingClient(fullText);
+            if (clean) callbacks.onChunk(trimRepeatedBlocks(clean));
           }
         } catch {
           // ignore malformed JSON chunks
@@ -202,8 +227,10 @@ async function streamFromLMStudio(
       }
     }
 
-    if (fullText) {
-      callbacks.onComplete(trimRepeatedBlocks(fullText));
+    const { thinking, clean } = splitThinkingClient(fullText);
+    if (thinking) callbacks.onThinkingChunk?.(thinking);
+    if (clean) {
+      callbacks.onComplete(trimRepeatedBlocks(clean), undefined, thinking ? { thinkingContent: thinking } : undefined);
       return true;
     }
     return false;
@@ -221,6 +248,34 @@ const MIN_LOOP_PARAGRAPH_CHARS = 40;
  * Chi tinh la lap khi >= 2 doan dai lien tiep trung nguyen van va dung thu tu voi
  * mot khoi truoc do (cung logic voi find_loop_cut o backend/src/retrieval/generator.py).
  */
+export function splitThinkingClient(text: string): { thinking?: string; clean: string } {
+  if (!text) return { clean: '' };
+  const blocks: string[] = [];
+  let cleaned = text.replace(/<think>([\s\S]*?)<\/think>/gi, (_m, inner: string) => {
+    if (inner.trim()) blocks.push(inner.trim());
+    return '';
+  });
+  const closeIdx = cleaned.toLowerCase().indexOf('</think>');
+  if (closeIdx !== -1) {
+    const before = cleaned.slice(0, closeIdx).trim();
+    if (before) blocks.push(before);
+    cleaned = cleaned.slice(closeIdx + 8);
+  }
+  const openIdx = cleaned.toLowerCase().indexOf('<think>');
+  if (openIdx !== -1) {
+    const after = cleaned.slice(openIdx + 7).trim();
+    if (after) blocks.push(after);
+    cleaned = cleaned.slice(0, openIdx);
+  }
+  return {
+    thinking: blocks.length ? blocks.join('\n\n') : undefined,
+    clean: cleaned.trim(),
+  };
+}
+
+/**
+ * Cat khoi lap: model nho doi khi lap nguyen mot khoi den het max_tokens.
+ */
 export function trimRepeatedBlocks(text: string): string {
   const keys: string[] = [];
   const starts: number[] = [];
@@ -233,10 +288,18 @@ export function trimRepeatedBlocks(text: string): string {
     }
     pos += para.length + 1;
   }
-  for (let i = 1; i < keys.length - 1; i++) {
-    for (let j = 0; j < i; j++) {
-      if (keys[j] === keys[i] && keys[j + 1] === keys[i + 1]) {
-        return text.slice(0, starts[i]).trimEnd();
+  const counts = new Map<string, number>();
+  for (let i = 0; i < keys.length; i++) {
+    const c = (counts.get(keys[i]) ?? 0) + 1;
+    counts.set(keys[i], c);
+    if (c >= 3) {
+      return text.slice(0, starts[i]).trimEnd();
+    }
+    if (i >= 1 && i < keys.length - 1) {
+      for (let j = 0; j < i; j++) {
+        if (keys[j] === keys[i] && keys[j + 1] === keys[i + 1]) {
+          return text.slice(0, starts[i]).trimEnd();
+        }
       }
     }
   }
@@ -250,7 +313,8 @@ async function simulateStreaming(
   fullText: string,
   callbacks: StreamCallbacks,
   signal: AbortSignal | undefined,
-  verboseInfo: VerboseRAGInfo
+  verboseInfo: VerboseRAGInfo,
+  meta?: StreamAnswerMeta
 ): Promise<void> {
   const words = fullText.split(' ');
   let currentText = '';
@@ -266,31 +330,166 @@ async function simulateStreaming(
     await new Promise((res) => setTimeout(res, delay));
   }
 
-  callbacks.onComplete(currentText, verboseInfo);
+  callbacks.onComplete(currentText, verboseInfo, meta);
 }
 
 /**
  * Gui yeu cau cau hoi va streaming cau tra loi tung tu/chunk.
  *
  * Thu tu uu tien:
- *   1. FastAPI RAG Backend (/api/query) -> lay context + goi LM Studio streaming
+ *   1. FastAPI RAG Backend (/api/query) -> lay context + goi LM Studio / Ollama
  *   2. LM Studio truc tiep (neu backend offline nhung LM Studio online)
  *   3. Supabase Edge Function (fallback cloud)
  *   4. Mock response (offline hoan toan)
  */
+async function tryStreamFromBackend(
+  prompt: string,
+  callbacks: StreamCallbacks,
+  signal?: AbortSignal,
+  options?: StreamAnswerOptions
+): Promise<boolean> {
+  try {
+    const res = await fetch(`${RAG_BACKEND_URL}/api/query/stream`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        query: prompt,
+        top_k: 5,
+        enable_graph: true,
+        llm_provider: options?.llmProvider,
+        llm_model: options?.llmModel,
+        thinking: !!options?.thinking,
+        slash_command: options?.slashCommand,
+        history: options?.history?.slice(-14),
+        session_id: options?.sessionId,
+      }),
+      signal,
+    });
+    if (!res.ok || !res.body) return false;
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let thinkingAccum = '';
+    let answerAccum = '';
+    let verboseInfo: VerboseRAGInfo = { topKDocs: [] };
+    let toolCalls: ToolCallInfo[] = [];
+    let completed = false;
+
+    const handleEvent = (rawEvent: string) => {
+      const dataLines = rawEvent
+        .split('\n')
+        .filter((l) => l.startsWith('data:'))
+        .map((l) => l.slice(5).trim());
+      if (!dataLines.length) return;
+
+      let ev: any;
+      try {
+        ev = JSON.parse(dataLines.join('\n'));
+      } catch {
+        return;
+      }
+
+      if (ev.type === 'tools' && Array.isArray(ev.tool_calls)) {
+        toolCalls = ev.tool_calls;
+        callbacks.onToolCalls?.(toolCalls);
+      } else if (ev.type === 'sources' && Array.isArray(ev.results)) {
+        verboseInfo = {
+          timeTaken: ev.time_taken,
+          topKDocs: ev.results.map((r: any) => ({
+            chunk_id: r.chunk_id,
+            doc_id: r.doc_id,
+            dieu: r.dieu,
+            content: r.content,
+            score: r.score,
+            metadata: r.metadata,
+          })),
+        };
+        callbacks.onVerboseInfo?.(verboseInfo);
+      } else if (ev.type === 'thinking' && ev.delta) {
+        thinkingAccum += ev.delta;
+        callbacks.onThinkingChunk?.(thinkingAccum);
+      } else if (ev.type === 'content' && ev.delta) {
+        answerAccum += ev.delta;
+        const parsed = splitThinkingClient(answerAccum);
+        if (parsed.thinking && !thinkingAccum) {
+          callbacks.onThinkingChunk?.(parsed.thinking);
+        }
+        if (parsed.clean) {
+          callbacks.onChunk(trimRepeatedBlocks(parsed.clean));
+        }
+      } else if (ev.type === 'done') {
+        const parsed = splitThinkingClient(ev.answer || answerAccum);
+        const finalText = trimRepeatedBlocks(parsed.clean);
+        const finalThinking = ev.thinking_content || thinkingAccum || parsed.thinking || undefined;
+        completed = true;
+        if (typeof ev.time_taken === 'number') {
+          verboseInfo = { ...verboseInfo, timeTaken: ev.time_taken };
+        }
+        // Stage 6: báo cáo kiểm chứng trích dẫn (answer ở trên đã là bản sửa nếu có)
+        if (ev.citation_report) {
+          verboseInfo = { ...verboseInfo, citationReport: ev.citation_report };
+        }
+        callbacks.onComplete(
+          finalText || '⚠️ Mô hình chưa sinh được câu trả lời hoàn chỉnh. Vui lòng thử lại hoặc tắt chế độ Thinking.',
+          verboseInfo,
+          {
+            thinkingContent: finalThinking,
+            modelUsed: ev.model_used || undefined,
+            toolCalls: Array.isArray(ev.tool_calls) ? ev.tool_calls : toolCalls,
+          },
+        );
+      }
+    };
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const parts = buffer.split('\n\n');
+      buffer = parts.pop() ?? '';
+      for (const part of parts) {
+        handleEvent(part);
+      }
+    }
+    if (buffer.trim()) {
+      handleEvent(buffer);
+    }
+    return completed;
+  } catch (e: any) {
+    if (e?.name === 'AbortError') throw e;
+    return false;
+  }
+}
+
 export async function streamLegalAnswer(
   prompt: string,
   callbacks: StreamCallbacks,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  options?: StreamAnswerOptions
 ): Promise<void> {
   try {
-    // BUOC 1: Goi FastAPI RAG Backend de lay context
+    // BUOC 0: Uu tien SSE streaming truc tiep (hien thi Thinking + Answer realtime)
+    const streamed = await tryStreamFromBackend(prompt, callbacks, signal, options);
+    if (streamed) return;
+
+    // BUOC 1: Fallback sang POST /api/query non-streaming
     let ragResponse: any = null;
     try {
       const res = await fetch(`${RAG_BACKEND_URL}/api/query`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query: prompt, top_k: 5, enable_graph: true }),
+        body: JSON.stringify({
+          query: prompt,
+          top_k: 5,
+          enable_graph: true,
+          llm_provider: options?.llmProvider,
+          llm_model: options?.llmModel,
+          thinking: !!options?.thinking,
+          slash_command: options?.slashCommand,
+          history: options?.history?.slice(-14),
+          session_id: options?.sessionId,
+        }),
         signal,
       });
       if (res.ok) {
@@ -323,10 +522,18 @@ export async function streamLegalAnswer(
     // Gui VerboseInfo ve UI som (hien thi sources trong khi LLM dang stream)
     callbacks.onVerboseInfo?.(verboseInfo);
 
+    const meta: StreamAnswerMeta | undefined = ragResponse
+      ? {
+          thinkingContent: ragResponse.thinking_content || undefined,
+          modelUsed: ragResponse.model_used || undefined,
+          toolCalls: Array.isArray(ragResponse.tool_calls) ? ragResponse.tool_calls : undefined,
+        }
+      : undefined;
+
     // BUOC 2: Backend da sinh san cau tra loi (Stage 5) -> dung luon, khong goi LM Studio lan nua
     // (trinh duyet goi thang LM Studio bi chan CORS, va context o day thieu so hieu van ban)
     if (ragResponse?.llm_answer) {
-      await simulateStreaming(trimRepeatedBlocks(ragResponse.llm_answer), callbacks, signal, verboseInfo);
+      await simulateStreaming(trimRepeatedBlocks(ragResponse.llm_answer), callbacks, signal, verboseInfo, meta);
       return;
     }
 
@@ -354,6 +561,145 @@ export async function streamLegalAnswer(
       callbacks.onError(
         err instanceof Error ? err : new Error('Co loi xay ra khi ket noi may chu.')
       );
+    }
+  }
+}
+
+export interface QuickChatOptions {
+  history?: { role: 'user' | 'assistant'; content: string }[];
+  mode?: 'home' | 'library';
+  contextLabel?: string;
+  contextText?: string;
+  llmProvider?: LlmProvider;
+  llmModel?: string;
+  thinking?: boolean;
+}
+
+/**
+ * Tro ly nhanh cho Floating_chatbot (Trang chu & Thu vien phap luat).
+ * Goi /api/quick-chat/stream dung System Prompt chuan + ngu canh Dieu luat, KHONG goi RAG pipeline.
+ */
+export async function streamQuickChat(
+  message: string,
+  callbacks: Pick<StreamCallbacks, 'onChunk' | 'onThinkingChunk' | 'onComplete' | 'onError'>,
+  signal?: AbortSignal,
+  options?: QuickChatOptions
+): Promise<void> {
+  try {
+    let streamed = false;
+    try {
+      const res = await fetch(`${RAG_BACKEND_URL}/api/quick-chat/stream`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message,
+          history: options?.history ?? [],
+          mode: options?.mode ?? 'home',
+          context_label: options?.contextLabel ?? null,
+          context_text: options?.contextText ?? null,
+          llm_provider: options?.llmProvider,
+          llm_model: options?.llmModel,
+          thinking: !!options?.thinking,
+        }),
+        signal,
+      });
+
+      if (res.ok && res.body) {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let thinkingAccum = '';
+        let answerAccum = '';
+
+        const processEvent = (rawEvent: string) => {
+          const dataLines = rawEvent
+            .split('\n')
+            .filter((l) => l.startsWith('data:'))
+            .map((l) => l.slice(5).trim());
+          if (!dataLines.length) return;
+          let ev: any;
+          try {
+            ev = JSON.parse(dataLines.join('\n'));
+          } catch {
+            return;
+          }
+          if (ev.type === 'thinking' && ev.delta) {
+            thinkingAccum += ev.delta;
+            callbacks.onThinkingChunk?.(thinkingAccum);
+          } else if (ev.type === 'content' && ev.delta) {
+            answerAccum += ev.delta;
+            const parsed = splitThinkingClient(answerAccum);
+            if (parsed.thinking && !thinkingAccum) {
+              callbacks.onThinkingChunk?.(parsed.thinking);
+            }
+            if (parsed.clean) {
+              callbacks.onChunk(trimRepeatedBlocks(parsed.clean));
+            }
+          } else if (ev.type === 'done') {
+            const parsed = splitThinkingClient(ev.answer || answerAccum);
+            const finalText = trimRepeatedBlocks(parsed.clean);
+            const finalThinking = ev.thinking_content || thinkingAccum || parsed.thinking || undefined;
+            streamed = true;
+            callbacks.onComplete(
+              finalText || '⚠️ Mô hình chưa sinh được câu trả lời hoàn chỉnh. Vui lòng thử lại.',
+              undefined,
+              {
+                thinkingContent: finalThinking,
+                modelUsed: ev.model_used || undefined,
+              },
+            );
+          } else if (ev.type === 'error') {
+            throw new Error(ev.detail || 'Khong ket noi duoc tro ly LLM.');
+          }
+        };
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const parts = buffer.split('\n\n');
+          buffer = parts.pop() ?? '';
+          for (const part of parts) {
+            processEvent(part);
+          }
+        }
+        if (buffer.trim()) processEvent(buffer);
+      }
+    } catch (e: any) {
+      if (e?.name === 'AbortError') throw e;
+      if (e?.message && !e.message.includes('fetch')) {
+        callbacks.onError(e instanceof Error ? e : new Error(String(e)));
+        return;
+      }
+    }
+
+    if (streamed) return;
+
+    // Fallback neu backend offline: thu LM Studio truc tiep voi ngu canh, sau do mock
+    const ctxText = options?.contextText
+      ? `${options.contextLabel ?? 'Van ban'}\n${options.contextText}`
+      : options?.contextLabel ?? '';
+    const lmOk = await streamFromLMStudio(
+      message,
+      ctxText,
+      {
+        onChunk: callbacks.onChunk,
+        onComplete: (txt) => callbacks.onComplete(txt),
+        onError: callbacks.onError,
+      },
+      signal
+    );
+    if (lmOk) return;
+
+    const fallbackText = options?.contextText
+      ? `**Tham khảo từ ${options.contextLabel ?? 'điều luật đang xem'}:**\n\n${options.contextText.slice(0, 500)}${options.contextText.length > 500 ? '...' : ''}\n\n*(Hiện chưa kết nối được LLM local để phân tích sâu hơn — hãy bật Backend + LM Studio/Ollama.)*`
+      : getMockLegalResponse(message);
+    await simulateStreaming(fallbackText, { ...callbacks, onComplete: (t) => callbacks.onComplete(t) }, signal, { topKDocs: [] });
+  } catch (err: any) {
+    if (err?.name === 'AbortError' || err?.message?.includes('huy')) {
+      console.log('QuickChat aborted');
+    } else {
+      callbacks.onError(err instanceof Error ? err : new Error('Loi ket noi tro ly nhanh.'));
     }
   }
 }

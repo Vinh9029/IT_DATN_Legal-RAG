@@ -1,14 +1,44 @@
 import type { DraftTemplate } from '../types';
 import { donKhoiKien } from './don-khoi-kien';
 import { donKhangCao } from './don-khang-cao';
+import { banTuKhai } from './ban-tu-khai';
+import { donXinHoanPhienToa } from './don-xin-hoan-phien-toa';
+import { donXinXetXuVangMat } from './don-xin-xet-xu-vang-mat';
+import { donRutDonKhoiKien } from './don-rut-don-khoi-kien';
+import { donYeuCauApDungBpkctt } from './don-yeu-cau-ap-dung-bpkctt';
+import { donDeNghiThuThapChungCu } from './don-de-nghi-thu-thap-chung-cu';
+import { donYeuCauThiHanhAn } from './don-yeu-cau-thi-hanh-an';
+import { donLyHonThuanTinh } from './don-ly-hon-thuan-tinh';
 import { giayUyQuyen } from './giay-uy-quyen';
 import { hopDongDatCoc } from './hop-dong-dat-coc';
+import { hopDongVayTien } from './hop-dong-vay-tien';
+import { hopDongThueNha } from './hop-dong-thue-nha';
+import { bienBanThanhLyHopDong } from './bien-ban-thanh-ly-hop-dong';
+import { tuSoanThao } from './tu-soan-thao';
 
 // Thêm biểu mẫu = viết một file cạnh đây (ghép từ parts.ts) rồi thêm vào danh sách.
 // Thứ tự trong danh sách = thứ tự hiển thị trên trang chọn mẫu.
-export const TEMPLATES: DraftTemplate[] = [donKhoiKien, donKhangCao, giayUyQuyen, hopDongDatCoc];
+export const TEMPLATES: DraftTemplate[] = [
+  donKhoiKien,
+  donKhangCao,
+  banTuKhai,
+  donXinHoanPhienToa,
+  donXinXetXuVangMat,
+  donRutDonKhoiKien,
+  donYeuCauApDungBpkctt,
+  donDeNghiThuThapChungCu,
+  donYeuCauThiHanhAn,
+  donLyHonThuanTinh,
+  giayUyQuyen,
+  hopDongDatCoc,
+  hopDongVayTien,
+  hopDongThueNha,
+  bienBanThanhLyHopDong,
+];
 
-const byId = new Map(TEMPLATES.map((t) => [t.id, t]));
+export const CUSTOM_BLANK_TEMPLATE: DraftTemplate = tuSoanThao;
+
+const byId = new Map([...TEMPLATES, tuSoanThao].map((t) => [t.id, t]));
 
 export const getTemplate = (id: string): DraftTemplate | undefined => byId.get(id);
 

@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { AlertCircle, ArrowRight, Bot, Lightbulb, Loader2, RefreshCw, Search, SearchX, X } from 'lucide-react';
 import { Header } from '@/components/header';
 import { Button, cn } from '@/components/ui/button';
+import { Floating_chatbot, type FloatingChatbotRequest } from '@/components/Floating_chatbot';
 import { Law_card } from '@/components/library/Law_card';
 import { Article_hit } from '@/components/library/Article_hit';
 import { useLibraryIndex } from '@/lib/library/hooks';
@@ -45,6 +46,7 @@ export const Library: React.FC = () => {
   const [field, setField] = useState(ALL);
   // Kết quả gắn với truy vấn sinh ra nó: gõ tiếp thì kết quả cũ tự thành "đang tìm"
   const [articleResult, setArticleResult] = useState<{ query: string; hits: ArticleHit[]; error?: string } | null>(null);
+  const [chatRequest, setChatRequest] = useState<FloatingChatbotRequest | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
   const laws = useMemo(() => (indexState.status === 'ready' ? indexState.data : []), [indexState]);
@@ -294,8 +296,19 @@ export const Library: React.FC = () => {
               <p className="mt-3 text-sm leading-relaxed text-slate-300">
                 Mô tả tình huống của bạn, trợ lý AI sẽ chỉ ra các Điều luật liên quan kèm trích dẫn để bạn đọc tiếp tại đây.
               </p>
-              <Button variant="accent" size="sm" onClick={() => navigate('/tro-ly')} className="group/cta mt-4 w-full">
-                Hỏi trợ lý AI
+              <Button
+                variant="accent"
+                size="sm"
+                onClick={() =>
+                  setChatRequest({
+                    prompt: query.trim() ? `Tra cứu quy định liên quan đến: ${query.trim()}` : '',
+                    contextLabel: 'Thư viện pháp luật LƯU HÀNH',
+                    nonce: Date.now(),
+                  })
+                }
+                className="group/cta mt-4 w-full"
+              >
+                Hỏi trợ lý AI ngay
                 <ArrowRight className="size-4 transition-transform group-hover/cta:translate-x-1" />
               </Button>
             </div>
@@ -303,6 +316,8 @@ export const Library: React.FC = () => {
 
         </aside>
       </main>
+
+      <Floating_chatbot mode="library" externalRequest={chatRequest} />
     </div>
   );
 };

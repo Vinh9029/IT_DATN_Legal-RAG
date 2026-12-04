@@ -64,6 +64,7 @@ FlagEmbedding>=1.2.5         # BAAI/bge-reranker-large (hiệu quả cao)
 
 # LLM Client
 openai>=1.0.0                # OpenAI-compatible API (LM Studio, OpenAI)
+ollama>=0.5.0                # Ollama Local LLM SDK (chạy qwen3:4b + Thinking mode)
 tenacity>=8.2.0              # Retry với exponential backoff
 google-genai>=2.0.0          # Google Gemini API SDK (chuẩn mới chính thức thay thế google-generativeai đã kết thúc)
 

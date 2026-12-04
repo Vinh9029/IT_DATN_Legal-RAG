@@ -3,8 +3,9 @@ import time
 from pathlib import Path
 from datasets import load_dataset
 from loguru import logger
-from neo4j import GraphDatabase
 from tqdm import tqdm
+
+from src.utils.neo4j_client import create_neo4j_driver
 
 
 def build_neo4j_graph(
@@ -25,9 +26,10 @@ def build_neo4j_graph(
     - Tự động bỏ qua bước tạo Nodes nếu đã có sẵn 76,203 nodes trên database
     """
     logger.info("Kết nối tới Neo4j...")
-    driver = GraphDatabase.driver(
-        uri,
-        auth=(user, password),
+    driver = create_neo4j_driver(
+        uri=uri,
+        user=user,
+        password=password,
         connection_timeout=60.0,
         max_connection_lifetime=300.0,
         keep_alive=True,

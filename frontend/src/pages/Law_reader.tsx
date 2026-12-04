@@ -1,5 +1,5 @@
 import React, { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useParams, useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
   ArrowLeft,
@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { Header } from '@/components/header';
 import { Button, cn } from '@/components/ui/button';
+import { Floating_chatbot, type FloatingChatbotRequest } from '@/components/Floating_chatbot';
 import { Toc_tree } from '@/components/library/Toc_tree';
 import { Article_view, type ArticleAction } from '@/components/library/Article_view';
 import { Article_hit } from '@/components/library/Article_hit';
@@ -302,7 +303,6 @@ export const Law_reader: React.FC = () => {
 };
 
 const Reader: React.FC<{ law: LawDocument }> = ({ law }) => {
-  const navigate = useNavigate();
   const location = useLocation();
   const [searchParams] = useSearchParams();
 
@@ -312,6 +312,7 @@ const Reader: React.FC<{ law: LawDocument }> = ({ law }) => {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [showTop, setShowTop] = useState(false);
   const [toast, setToast] = useState<{ id: number; message: string } | null>(null);
+  const [chatRequest, setChatRequest] = useState<FloatingChatbotRequest | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const progressRef = useRef<HTMLDivElement>(null);
@@ -479,11 +480,6 @@ const Reader: React.FC<{ law: LawDocument }> = ({ law }) => {
     };
   }, [drawerOpen]);
 
-  const askAI = useCallback(
-    (prefill: string) => navigate('/tro-ly', { state: { prefill } }),
-    [navigate],
-  );
-
   const copy = useCallback(
     async (text: string, message: string) => {
       try {
@@ -506,10 +502,20 @@ const Reader: React.FC<{ law: LawDocument }> = ({ law }) => {
         const source = [name, law.so_hieu && `số ${law.so_hieu}`].filter(Boolean).join(', ');
         copy(`Điều ${article.number}. ${article.title}\n${article.paragraphs.join('\n')}\n\n(${source})`, `Đã sao chép nội dung Điều ${article.number}`);
       } else {
-        askAI(`Theo Điều ${article.number} ${name} (${article.title}), `);
+        const snippet = `Điều ${article.number}. ${article.title}\n${article.paragraphs.join('\n')}`.slice(0, 1200);
+        setChatRequest({
+          prompt: '',
+          contextLabel: `Điều ${article.number} · ${name}`,
+          articleSnippet: snippet,
+          quickPrompts: [
+            `Giải thích dễ hiểu Điều ${article.number} (${article.title})`,
+            `Cho ví dụ tình huống áp dụng Điều ${article.number}`,
+          ],
+          nonce: Date.now(),
+        });
       }
     },
-    [law, copy, askAI],
+    [law, copy],
   );
 
   // Chỉ nhắc tình trạng khi văn bản KHÔNG còn hiệu lực
@@ -577,7 +583,21 @@ const Reader: React.FC<{ law: LawDocument }> = ({ law }) => {
                 <Link2 className="size-4" />
                 Sao chép liên kết
               </Button>
-              <Button variant="primary" size="sm" onClick={() => askAI(`Theo ${lawFullName(law)}, `)}>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() =>
+                  setChatRequest({
+                    prompt: '',
+                    contextLabel: lawFullName(law),
+                    quickPrompts: [
+                      `Tóm tắt các nội dung chính của ${lawFullName(law)}`,
+                      `Những điểm quan trọng cần lưu ý trong ${lawFullName(law)}`,
+                    ],
+                    nonce: Date.now(),
+                  })
+                }
+              >
                 <Bot className="size-4" />
                 Hỏi AI về văn bản này
               </Button>
@@ -645,8 +665,8 @@ const Reader: React.FC<{ law: LawDocument }> = ({ law }) => {
         </article>
       </div>
 
-      {/* Nút nổi: mục lục (mobile) + lên đầu trang */}
-      <div className="fixed bottom-6 right-5 z-30 flex flex-col items-end gap-3">
+      {/* Nút nổi: mục lục (mobile) + lên đầu trang (đặt cao hơn Floating_chatbot) */}
+      <div className="fixed bottom-24 right-6 z-30 flex flex-col items-end gap-3">
         <button
           type="button"
           onClick={() => window.scrollY > 0 && smoothScrollTo(0, 600)}
@@ -707,6 +727,16 @@ const Reader: React.FC<{ law: LawDocument }> = ({ law }) => {
           </div>
         </div>
       )}
+
+      <Floating_chatbot
+        mode="library"
+        lawContext={{
+          lawName: lawFullName(law),
+          soHieu: law.so_hieu,
+          activeArticle,
+        }}
+        externalRequest={chatRequest}
+      />
     </>
   );
 };

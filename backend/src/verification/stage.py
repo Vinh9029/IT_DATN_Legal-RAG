@@ -66,15 +66,18 @@ def get_verifier(reranker: Any = None) -> Optional[CitationVerifier]:
     return _verifier
 
 
-def _sync_history(generator: Any, original: str, final: str) -> None:
+def _sync_history(generator: Any, original: str, final: str,
+                  session_id: Optional[str] = None) -> None:
     """Lượt hội thoại vừa lưu là bản gốc; thay bằng bản đã sửa để lượt sau không học lại lỗi."""
-    hist = getattr(generator, "_history", None)
+    getter = getattr(generator, "_get_session_history", None)
+    hist = getter(session_id) if callable(getter) else getattr(generator, "_history", None)
     if hist and hist[-1].get("role") == "assistant" and hist[-1].get("content") == original:
         hist[-1]["content"] = final
 
 
 def run_citation_stage(query: str, answer: Optional[str], chunks: Sequence[dict],
-                       generator: Any = None, reranker: Any = None) -> Optional[dict]:
+                       generator: Any = None, reranker: Any = None,
+                       session_id: Optional[str] = None) -> Optional[dict]:
     """
     Trả về dict:
         {"final_answer", "original_answer" (None nếu không sửa), "report": {...}}
@@ -96,7 +99,7 @@ def run_citation_stage(query: str, answer: Optional[str], chunks: Sequence[dict]
             repair = outcome.__dict__
             if outcome.accepted:
                 original = answer
-                _sync_history(generator, answer, final)
+                _sync_history(generator, answer, final, session_id)
         payload = report.to_dict()
         for c in payload["citations"]:
             c["reason_texts"] = [REASON_TEXT.get(r, r) for r in c["reasons"]]
