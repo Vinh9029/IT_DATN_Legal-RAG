@@ -1,6 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowUp, Brain, ChevronDown, ChevronRight, CornerUpLeft, Cpu, RefreshCw, Redo2, Square, Trash2, Undo2, X } from 'lucide-react';
+import { ArrowUp, Brain, ChevronDown, ChevronRight, CornerUpLeft, RefreshCw, Redo2, Square, Trash2, Undo2, X } from 'lucide-react';
 import { cn } from '@/components/ui/button';
+import { Model_selector } from '@/components/Model_selector';
 import { Autosize_textarea } from '@/components/community/Autosize_textarea';
 import { Thinking_indicator } from '@/components/Thinking_indicator';
 import type { AssistantStatus } from '@/lib/drafting/ai-service';
@@ -166,7 +167,7 @@ export const Assistant_panel: React.FC<AssistantPanelProps> = ({
           <div className="dp-fade">
             <p className="text-sm leading-relaxed text-slate-600">
               {template.isCustomBlank
-                ? 'Mô tả loại văn bản hoặc bố cục bạn muốn soạn, trợ lý Gemini sẽ dựng trực tiếp lên phôi văn bản.'
+                ? 'Mô tả loại văn bản hoặc bố cục bạn muốn soạn, trợ lý AI sẽ dựng trực tiếp lên phôi văn bản.'
                 : 'Kể sự việc, trợ lý sẽ điền vào đúng ô trên biểu mẫu.'}
             </p>
             {available && template.aiSuggestions && (
@@ -236,7 +237,7 @@ export const Assistant_panel: React.FC<AssistantPanelProps> = ({
               ) : (
                 <>
                   Trợ lý cần backend và <span className="font-semibold text-[#0F172A]">{selectedModel.engineTag}</span> đang chạy
-                  {selectedModel.provider === 'ollama' ? ' (model qwen3:4b)' : ''}. Bạn vẫn điền và xuất văn bản bình thường.
+                  {selectedModel.provider === 'ollama' ? ` (model ${selectedModel.model || 'qwen3:4b'})` : ''}. Bạn vẫn điền và xuất văn bản bình thường.
                 </>
               )}
             </p>
@@ -301,35 +302,26 @@ export const Assistant_panel: React.FC<AssistantPanelProps> = ({
           </>
         )}
 
-        {/* Thanh chọn Model: chỉ hiển thị Gemini cho văn bản tự soạn thảo; mẫu chuẩn dùng LM Studio / Ollama */}
+        {/* Thanh chọn Model đồng bộ + Thinking Toggle */}
         <div className="flex items-center justify-between gap-2 pt-0.5">
-          <label className="inline-flex min-w-0 flex-1 items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs text-slate-700 hover:border-slate-300">
-            <Cpu className="size-3.5 shrink-0 text-[#2563EB]" />
-            <select
-              aria-label="Chọn mô hình AI soạn thảo"
-              value={selectedModel.id}
-              onChange={(e) => onChangeModel(e.target.value as LlmModelOption['id'])}
-              className="w-full truncate bg-transparent text-xs font-medium focus:outline-none cursor-pointer"
-            >
-              {modelOptions.map((opt) => (
-                <option key={opt.id} value={opt.id}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </label>
+          <Model_selector
+            options={modelOptions}
+            value={selectedModel.id}
+            onChange={onChangeModel}
+            fullWidth
+          />
 
           {selectedModel.supportsNativeThinking && (
             <button
               type="button"
               onClick={onToggleThinking}
               aria-pressed={thinking}
-              title="Bật/tắt chế độ suy luận Thinking cho Qwen3 4B"
+              title={`Bật/tắt chế độ suy luận Thinking cho ${selectedModel.shortLabel}`}
               className={cn(
-                'inline-flex shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-xs font-semibold transition-all cursor-pointer',
+                'inline-flex shrink-0 items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition-all duration-200 cursor-pointer',
                 thinking
-                  ? 'border-[#2563EB] bg-[#2563EB]/10 text-[#2563EB]'
-                  : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-slate-300',
+                  ? 'border-[#2563EB] bg-[#2563EB]/10 text-[#2563EB] shadow-xs'
+                  : 'border-slate-200 bg-slate-50/90 text-slate-600 hover:border-slate-300 hover:bg-white',
               )}
             >
               <Brain className="size-3.5" />

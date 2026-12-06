@@ -21,7 +21,7 @@ import os
 import re
 from difflib import SequenceMatcher
 from datetime import date
-from typing import Dict, List, Literal, Optional, Union
+from typing import Any, Dict, List, Literal, Optional, Union
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
@@ -68,6 +68,7 @@ HINT_CHARS = 180
 TURN_CHARS = 1500
 
 _client: Optional[OpenAI] = None
+_gemini_clients: Dict[str, Any] = {}
 
 
 def _get_client() -> OpenAI:
@@ -75,6 +76,14 @@ def _get_client() -> OpenAI:
     if _client is None:
         _client = OpenAI(base_url=LLM_BASE_URL, api_key=LLM_API_KEY, timeout=DRAFTING_TIMEOUT, max_retries=0)
     return _client
+
+
+def _get_gemini_client(api_key: str):
+    client = _gemini_clients.get(api_key)
+    if client is None:
+        client = genai.Client(api_key=api_key)
+        _gemini_clients[api_key] = client
+    return client
 
 
 # ── Schemas ──────────────────────────────────────────────────────────────────
@@ -482,8 +491,10 @@ def _complete_gemini(
     messages: List[Dict[str, str]],
     temperature: float,
     max_tokens: int,
+    thinking: bool = False,
+    on_thinking_delta=None,
 ) -> tuple[Optional[dict], str, Optional[str]]:
-    """Gọi Google Gemini API với JSON output cho trợ lý soạn thảo."""
+    """Gọi Google Gemini API với JSON output, hỗ trợ streaming và tắt thinking ngầm khi không cần."""
     if not _GEMINI_AVAILABLE or genai is None or genai_types is None:
         raise HTTPException(status_code=503, detail="Thư viện google-genai chưa được cài đặt ở backend.")
     api_key = GEMINI_API_KEY or os.getenv("GEMINI_API_KEY", "")
@@ -496,22 +507,62 @@ def _complete_gemini(
         for m in messages
         if m["role"] != "system"
     ]
-    client = genai.Client(api_key=api_key)
-    resp = client.models.generate_content(
-        model=model,
-        contents="\n\n".join(conv_parts),
-        config=genai_types.GenerateContentConfig(
-            system_instruction="\n\n".join(sys_parts),
-            temperature=temperature,
-            max_output_tokens=max(max_tokens, 2500),
-            response_mime_type="application/json",
-        ),
-    )
-    raw = (resp.text or "").strip()
+    client = _get_gemini_client(api_key)
+
+    config_kwargs: Dict[str, Any] = {
+        "system_instruction": "\n\n".join(sys_parts),
+        "temperature": temperature,
+        "max_output_tokens": max(max_tokens, 2500),
+        "response_mime_type": "application/json",
+    }
+    if not thinking and hasattr(genai_types, "ThinkingConfig"):
+        config_kwargs["thinking_config"] = genai_types.ThinkingConfig(thinking_budget=0)
+
+    cfg = genai_types.GenerateContentConfig(**config_kwargs)
+    contents = "\n\n".join(conv_parts)
+
+    if on_thinking_delta is not None:
+        thinking_parts: List[str] = []
+        content_parts: List[str] = []
+        for chunk in client.models.generate_content_stream(
+            model=model,
+            contents=contents,
+            config=cfg,
+        ):
+            candidates = getattr(chunk, "candidates", None) or []
+            handled_parts = False
+            for cand in candidates:
+                parts = getattr(getattr(cand, "content", None), "parts", None) or []
+                for part in parts:
+                    text_piece = getattr(part, "text", None)
+                    if not text_piece:
+                        continue
+                    handled_parts = True
+                    if getattr(part, "thought", False):
+                        thinking_parts.append(text_piece)
+                        if thinking:
+                            on_thinking_delta(text_piece)
+                    else:
+                        content_parts.append(text_piece)
+            if not handled_parts:
+                fallback_text = getattr(chunk, "text", None)
+                if fallback_text:
+                    content_parts.append(fallback_text)
+        raw = "".join(content_parts).strip()
+        think_text = "".join(thinking_parts).strip() or None
+    else:
+        resp = client.models.generate_content(
+            model=model,
+            contents=contents,
+            config=cfg,
+        )
+        raw = (resp.text or "").strip()
+        think_text = None
+
     try:
-        return _parse_json(raw), raw, None
+        return _parse_json(raw), raw, think_text
     except (ValueError, json.JSONDecodeError):
-        return None, raw, None
+        return None, raw, think_text
 
 
 def _complete_lmstudio(
@@ -629,7 +680,14 @@ def _run_completion(
     on_thinking_delta=None,
 ) -> tuple[Optional[dict], str, Optional[str]]:
     if provider == "gemini":
-        return _complete_gemini(model, messages, temperature, max_tokens)
+        return _complete_gemini(
+            model,
+            messages,
+            temperature,
+            max_tokens,
+            thinking=thinking,
+            on_thinking_delta=on_thinking_delta,
+        )
     if provider == "ollama":
         return _complete_ollama(model, messages, temperature, max_tokens, thinking, on_thinking_delta=on_thinking_delta)
     return _complete_lmstudio(model, messages, temperature, max_tokens, thinking)
@@ -736,10 +794,11 @@ def drafting_assist_stream(req: AssistRequest):
             messages = _build_messages(req)
             provider, target_model = _resolve_drafting_backend(req.llm_provider, req.llm_model)
             emit_think = lambda delta: q.put({"type": "thinking", "delta": delta})
+            stream_think_cb = emit_think if provider in ("ollama", "gemini") else None
             try:
                 data, content, thinking_text = _run_completion(
                     provider, target_model, messages, DRAFTING_TEMPERATURE, DRAFTING_MAX_TOKENS, req.thinking,
-                    on_thinking_delta=emit_think if provider == "ollama" else None,
+                    on_thinking_delta=stream_think_cb,
                 )
                 edits, dropped = _validate(req, data.get("edits")) if data is not None else ([], [])
                 suspicious = lambda d: any(x.reason == GARBLED_REASON or x.reason.startswith("Có tên") for x in d)
@@ -747,7 +806,7 @@ def drafting_assist_stream(req: AssistRequest):
                     logger.warning("Drafting: kết quả có chữ vỡ/tên lạ, gọi lại với temperature 0")
                     data2, content2, thinking2 = _run_completion(
                         provider, target_model, messages, 0.0, DRAFTING_MAX_TOKENS, req.thinking,
-                        on_thinking_delta=emit_think if provider == "ollama" else None,
+                        on_thinking_delta=stream_think_cb,
                     )
                     if data2 is not None:
                         edits2, dropped2 = _validate(req, data2.get("edits"))

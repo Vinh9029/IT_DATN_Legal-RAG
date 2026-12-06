@@ -3,9 +3,10 @@ export type LlmProvider = 'lmstudio' | 'ollama' | 'gemini';
 export type LlmModelId =
   | 'qwen25-lmstudio'
   | 'qwen3-ollama'
-  | 'gemini-2.5-flash'
-  | 'gemini-2.5-pro'
-  | 'gemini-2.0-flash';
+  | 'qwen3-8b-ollama'
+  | 'qwen35-ollama'
+  | 'gemini-3.8-flash'
+  | 'gemini-3.8-pro';
 
 export interface LlmModelOption {
   id: LlmModelId;
@@ -15,6 +16,7 @@ export interface LlmModelOption {
   model?: string;
   engineTag: string;
   supportsNativeThinking: boolean;
+  supportsVision?: boolean;
 }
 
 export const LLM_MODEL_OPTIONS: LlmModelOption[] = [
@@ -35,40 +37,55 @@ export const LLM_MODEL_OPTIONS: LlmModelOption[] = [
     engineTag: 'Ollama',
     supportsNativeThinking: true,
   },
+  {
+    id: 'qwen3-8b-ollama',
+    label: 'Qwen3 8B (Ollama Local)',
+    shortLabel: 'Qwen3 8B · Ollama',
+    provider: 'ollama',
+    model: 'qwen3:8b',
+    engineTag: 'Ollama',
+    supportsNativeThinking: true,
+  },
+  {
+    id: 'qwen35-ollama',
+    label: 'Qwen3.5 4B (Ollama Vision)',
+    shortLabel: 'Qwen3.5 4B · Vision',
+    provider: 'ollama',
+    model: 'qwen3.5:4b',
+    engineTag: 'Ollama',
+    supportsNativeThinking: true,
+    supportsVision: true,
+  },
 ];
+
+const qwen38bOption = LLM_MODEL_OPTIONS.find((m) => m.id === 'qwen3-8b-ollama')!;
+const qwen35Option = LLM_MODEL_OPTIONS.find((m) => m.id === 'qwen35-ollama')!;
 
 export const GEMINI_DRAFTING_MODELS: LlmModelOption[] = [
   {
-    id: 'gemini-2.5-flash',
-    label: 'Gemini 2.5 Flash (Google AI)',
-    shortLabel: 'Gemini 2.5 Flash',
+    id: 'gemini-3.8-flash',
+    label: 'Gemini 3.8 Flash (Google AI)',
+    shortLabel: 'Gemini 3.8 Flash',
     provider: 'gemini',
-    model: 'gemini-2.5-flash',
+    model: 'gemini-3.8-flash',
     engineTag: 'Google Gemini',
     supportsNativeThinking: false,
   },
   {
-    id: 'gemini-2.5-pro',
-    label: 'Gemini 2.5 Pro (Google AI)',
-    shortLabel: 'Gemini 2.5 Pro',
+    id: 'gemini-3.8-pro',
+    label: 'Gemini 3.8 Pro (Google AI)',
+    shortLabel: 'Gemini 3.8 Pro',
     provider: 'gemini',
-    model: 'gemini-2.5-pro',
+    model: 'gemini-3.8-pro',
     engineTag: 'Google Gemini',
     supportsNativeThinking: false,
   },
-  {
-    id: 'gemini-2.0-flash',
-    label: 'Gemini 2.0 Flash (Google AI)',
-    shortLabel: 'Gemini 2.0 Flash',
-    provider: 'gemini',
-    model: 'gemini-2.0-flash',
-    engineTag: 'Google Gemini',
-    supportsNativeThinking: false,
-  },
+  qwen35Option,
+  qwen38bOption,
 ];
 
 export const DEFAULT_LLM_MODEL_ID: LlmModelOption['id'] = 'qwen25-lmstudio';
-export const DEFAULT_GEMINI_DRAFTING_MODEL_ID: LlmModelOption['id'] = 'gemini-2.5-flash';
+export const DEFAULT_GEMINI_DRAFTING_MODEL_ID: LlmModelOption['id'] = 'gemini-3.8-flash';
 
 export function getLlmModelOption(
   id?: string | null,

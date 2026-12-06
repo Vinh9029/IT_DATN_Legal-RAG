@@ -32,7 +32,7 @@ OLLAMA_NUM_CTX = int(os.getenv("OLLAMA_NUM_CTX", "32768"))
 
 # ── Gemini API Configuration ──────────────────────────────────────
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
 GEMINI_EVOL_TEMPERATURE = float(os.getenv("GEMINI_EVOL_TEMPERATURE", "1.0"))
 GEMINI_ANSWER_TEMPERATURE = float(os.getenv("GEMINI_ANSWER_TEMPERATURE", "0.2"))
 GEMINI_MAX_RETRIES = int(os.getenv("GEMINI_MAX_RETRIES", "3"))

@@ -112,7 +112,7 @@ class QueryRewriter:
         self.temperature = temperature
         self._ollama_host = ollama_host or os.getenv("OLLAMA_HOST", "http://localhost:11434")
         self._ollama_model = ollama_model or os.getenv("OLLAMA_MODEL_NAME", "qwen3:4b")
-        self._gemini_model = gemini_model or os.getenv("GEMINI_MODEL", "gemini-2.0-flash")
+        self._gemini_model = gemini_model or os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
 
         gemini_key = gemini_api_key or os.getenv("GEMINI_API_KEY", "")
         self._gemini_client = (

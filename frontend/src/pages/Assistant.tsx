@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Legal_disclaimer } from '@/components/Legal_disclaimer';
 import { Status_badge } from '@/components/Status_badge';
 import { Citation_report } from '@/components/Citation_report';
+import { Model_selector } from '@/components/Model_selector';
 import { Thinking_indicator } from '@/components/Thinking_indicator';
 import { Profile_modal } from '@/components/Profile_modal';
 import { useAuth } from '@/lib/auth-context';
@@ -71,8 +72,20 @@ import {
   Cpu,
   Globe,
   ExternalLink,
-  Wrench
+  Wrench,
+  Paperclip,
+  FileText,
+  Upload
 } from 'lucide-react';
+
+interface AttachedFileItem {
+  id: string;
+  name: string;
+  size: number;
+  type: string;
+  previewUrl?: string;
+  textContent?: string;
+}
 
 
 export const Assistant: React.FC = () => {
@@ -128,7 +141,66 @@ export const Assistant: React.FC = () => {
   const [slashActiveIdx, setSlashActiveIdx] = useState(0);
   const inputTextareaRef = useRef<HTMLTextAreaElement>(null);
 
+  // File upload state (chỉ hiển thị khi chọn model hỗ trợ Vision như Qwen3.5:4B)
+  const [attachedFiles, setAttachedFiles] = useState<AttachedFileItem[]>([]);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
   const selectedModel = getLlmModelOption(selectedModelId);
+
+  const formatFileSize = (bytes: number) => {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  };
+
+  const handleFilesSelected = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    const incoming = Array.from(fileList).slice(0, 5);
+    const items: AttachedFileItem[] = await Promise.all(
+      incoming.map(async (file) => {
+        const id = `file-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        const isImage = file.type.startsWith('image/');
+        const isText =
+          file.type.startsWith('text/') ||
+          /\.(txt|md|csv|json|log)$/i.test(file.name);
+
+        let previewUrl: string | undefined;
+        let textContent: string | undefined;
+
+        if (isImage) {
+          previewUrl = URL.createObjectURL(file);
+        } else if (isText && file.size <= 512 * 1024) {
+          try {
+            textContent = (await file.text()).slice(0, 8000);
+          } catch {
+            // ignore read error
+          }
+        }
+
+        return {
+          id,
+          name: file.name,
+          size: file.size,
+          type: file.type,
+          previewUrl,
+          textContent,
+        };
+      })
+    );
+    setAttachedFiles((prev) => [...prev, ...items].slice(0, 5));
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+  };
+
+  const handleRemoveAttachedFile = (id: string) => {
+    setAttachedFiles((prev) => {
+      const target = prev.find((f) => f.id === id);
+      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((f) => f.id !== id);
+    });
+  };
 
   const handleSelectModel = (id: LlmModelOption['id']) => {
     setSelectedModelId(id);
@@ -490,16 +562,38 @@ export const Assistant: React.FC = () => {
   };
 
   const handleSendPrompt = async (textToSend?: string) => {
-    const query = (textToSend || inputQuery).trim();
-    if (!query || isGenerating || !currentThread) return;
+    const rawQuery = (textToSend || inputQuery).trim();
+    const activeAttachments = selectedModel.supportsVision ? attachedFiles : [];
+    if ((!rawQuery && activeAttachments.length === 0) || isGenerating || !currentThread) return;
+
+    const attachmentNames = activeAttachments.map((f) => f.name);
+    const displayContent =
+      activeAttachments.length > 0
+        ? `${rawQuery || 'Phân tích tài liệu / hình ảnh đính kèm'}\n\n📎 Đính kèm (${activeAttachments.length}): ${attachmentNames.join(', ')}`
+        : rawQuery;
+
+    const textAttachmentsContext = activeAttachments
+      .filter((f) => f.textContent)
+      .map((f) => `[Nội dung tệp đính kèm: ${f.name}]\n${f.textContent}`)
+      .join('\n\n');
+
+    const query = textAttachmentsContext
+      ? `${rawQuery || 'Phân tích nội dung tài liệu đính kèm:'}\n\n${textAttachmentsContext}`
+      : rawQuery || `Phân tích tệp đính kèm: ${attachmentNames.join(', ')}`;
 
     setInputQuery('');
     setSlashPaletteForced(false);
+    if (activeAttachments.length > 0) {
+      activeAttachments.forEach((f) => {
+        if (f.previewUrl) URL.revokeObjectURL(f.previewUrl);
+      });
+      setAttachedFiles([]);
+    }
     stickMainRef.current = true;
     const userMsg: ChatMessage = {
       id: 'msg-user-' + Date.now(),
       sender: 'user',
-      content: query,
+      content: displayContent,
       timestamp: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })
     };
 
@@ -1526,12 +1620,88 @@ export const Assistant: React.FC = () => {
                 e.preventDefault();
                 handleSendPrompt();
               }}
+              onDragOver={(e) => {
+                if (!selectedModel.supportsVision) return;
+                e.preventDefault();
+                setIsDraggingFile(true);
+              }}
+              onDragLeave={(e) => {
+                if (!selectedModel.supportsVision) return;
+                e.preventDefault();
+                setIsDraggingFile(false);
+              }}
+              onDrop={(e) => {
+                if (!selectedModel.supportsVision) return;
+                e.preventDefault();
+                setIsDraggingFile(false);
+                handleFilesSelected(e.dataTransfer.files);
+              }}
               className={`relative flex flex-col rounded-xl border-2 transition-all shadow-xs ${
-                isDark 
+                isDraggingFile && selectedModel.supportsVision
+                  ? 'border-dashed border-[#2563EB] bg-blue-50/70 dark:bg-blue-950/30'
+                  : isDark 
                   ? 'bg-slate-800 border-slate-700 text-white focus-within:border-[#2563EB]' 
                   : 'bg-white border-slate-300 text-[#0F172A] focus-within:border-[#2563EB] focus-within:ring-2 focus-within:ring-[#2563EB]/20'
               }`}
             >
+              {/* Hidden file input cho model hỗ trợ Vision (Qwen3.5:4B) */}
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                accept="image/*,.pdf,.doc,.docx,.txt,.md,.csv,.json"
+                className="hidden"
+                onChange={(e) => handleFilesSelected(e.target.files)}
+              />
+
+              {isDraggingFile && selectedModel.supportsVision && (
+                <div className="pointer-events-none flex items-center justify-center gap-2 px-3.5 pt-2.5 text-xs font-semibold text-[#2563EB]">
+                  <Upload className="size-4" />
+                  <span>Thả tệp hoặc hình ảnh vào đây để đính kèm cho Qwen3.5 4B</span>
+                </div>
+              )}
+
+              {selectedModel.supportsVision && attachedFiles.length > 0 && (
+                <div className={`flex flex-wrap gap-2 px-3.5 pt-2.5 pb-1 border-b ${
+                  isDark ? 'border-slate-700/60' : 'border-slate-100'
+                }`}>
+                  {attachedFiles.map((file) => (
+                    <div
+                      key={file.id}
+                      className={`group/file flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs ${
+                        isDark
+                          ? 'border-slate-700 bg-slate-900 text-slate-200'
+                          : 'border-slate-200 bg-slate-50 text-slate-700'
+                      }`}
+                    >
+                      {file.previewUrl ? (
+                        <img
+                          src={file.previewUrl}
+                          alt={file.name}
+                          className="size-7 rounded object-cover border border-slate-300 dark:border-slate-700 shrink-0"
+                        />
+                      ) : (
+                        <div className="flex size-7 items-center justify-center rounded bg-[#2563EB]/10 text-[#2563EB] shrink-0">
+                          <FileText className="size-4" />
+                        </div>
+                      )}
+                      <div className="min-w-0 max-w-[160px]">
+                        <p className="truncate font-medium leading-tight">{file.name}</p>
+                        <p className="text-[10px] text-slate-400">{formatFileSize(file.size)}</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveAttachedFile(file.id)}
+                        title="Gỡ tệp này"
+                        className="ml-0.5 rounded p-0.5 text-slate-400 hover:bg-slate-200 hover:text-red-500 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        <X className="size-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
               {activeSlashCmd && (
                 <div className={`flex items-center justify-between px-3.5 pt-2 text-xs ${
                   isDark ? 'text-blue-300' : 'text-[#2563EB]'
@@ -1594,30 +1764,13 @@ export const Assistant: React.FC = () => {
                 isDark ? 'border-slate-700/80' : 'border-slate-100'
               }`}>
                 <div className="flex flex-wrap items-center gap-1.5">
-                  {/* Model Selector */}
-                  <label className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-xs font-medium transition-colors ${
-                    isDark
-                      ? 'border-slate-700 bg-slate-900 text-slate-200 hover:border-slate-600'
-                      : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-slate-300'
-                  }`}>
-                    <Cpu className="size-3.5 text-[#2563EB] shrink-0" />
-                    <select
-                      aria-label="Chọn mô hình AI"
-                      value={selectedModelId}
-                      onChange={(e) => handleSelectModel(e.target.value as LlmModelOption['id'])}
-                      className="bg-transparent text-xs font-medium focus:outline-none cursor-pointer pr-1"
-                    >
-                      {LLM_MODEL_OPTIONS.map((opt) => (
-                        <option
-                          key={opt.id}
-                          value={opt.id}
-                          className={isDark ? 'bg-slate-900 text-white' : 'bg-white text-[#0F172A]'}
-                        >
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                  {/* Model Selector (đồng bộ UI/UX với Floating_chatbot & Soạn thảo) */}
+                  <Model_selector
+                    options={LLM_MODEL_OPTIONS}
+                    value={selectedModelId}
+                    onChange={handleSelectModel}
+                    isDark={isDark}
+                  />
 
                   {/* Thinking Mode Toggle — Chỉ hiển thị khi chọn model Qwen3:4B */}
                   {selectedModel.supportsNativeThinking && (
@@ -1637,6 +1790,30 @@ export const Assistant: React.FC = () => {
                       <Brain className="size-3.5" />
                       <span>Thinking</span>
                       <span className={`size-1.5 rounded-full ${thinkingEnabled ? 'bg-[#2563EB]' : 'bg-slate-400'}`} />
+                    </button>
+                  )}
+
+                  {/* Upload File Button — Chỉ hiển thị khi chọn model hỗ trợ Vision (Qwen3.5:4B) */}
+                  {selectedModel.supportsVision && (
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      title="Tải lên hình ảnh hoặc tài liệu cho Qwen3.5 4B Vision"
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-all cursor-pointer ${
+                        attachedFiles.length > 0
+                          ? 'border-[#2563EB] bg-[#2563EB]/15 text-[#2563EB] shadow-xs'
+                          : isDark
+                          ? 'border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-600'
+                          : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-slate-300'
+                      }`}
+                    >
+                      <Paperclip className="size-3.5" />
+                      <span>Upload file</span>
+                      {attachedFiles.length > 0 && (
+                        <span className="rounded-full bg-[#2563EB] px-1.5 py-0.2 text-[10px] font-bold text-white">
+                          {attachedFiles.length}
+                        </span>
+                      )}
                     </button>
                   )}
 
@@ -1680,7 +1857,7 @@ export const Assistant: React.FC = () => {
                       type="submit"
                       variant="accent"
                       size="sm"
-                      disabled={!inputQuery.trim()}
+                      disabled={!inputQuery.trim() && !(selectedModel.supportsVision && attachedFiles.length > 0)}
                       className="gap-1.5 text-xs uppercase"
                     >
                       <span>Gửi</span>
@@ -1692,7 +1869,8 @@ export const Assistant: React.FC = () => {
             </form>
             <p className="mt-2 text-center text-xs text-slate-400">
               LƯU HÀNH AI Trợ lý Pháp lý · Model: <span className="font-medium text-slate-500">{selectedModel.shortLabel}</span>
-              {selectedModel.supportsNativeThinking && thinkingEnabled ? ' · Thinking ON' : ''} · Gõ <code className="font-mono">/</code> để gọi tra cứu văn bản & web
+              {selectedModel.supportsNativeThinking && thinkingEnabled ? ' · Thinking ON' : ''}
+              {selectedModel.supportsVision ? ' · Vision Upload' : ''} · Gõ <code className="font-mono">/</code> để gọi tra cứu văn bản & web
             </p>
           </div>
         </div>

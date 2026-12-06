@@ -285,35 +285,6 @@ export const Library: React.FC = () => {
               ))}
             </ol>
           </div>
-
-          <div className="community-rise group relative overflow-hidden rounded-2xl bg-[#0F172A] p-5 text-white" style={{ animationDelay: '200ms' }}>
-            <div className="absolute -right-6 -top-6 size-28 rounded-full bg-[#2563EB]/30 blur-2xl transition-transform duration-500 group-hover:scale-125" />
-            <div className="relative">
-              <div className="inline-flex items-center gap-2 rounded-md bg-[#2563EB]/20 px-2.5 py-1 text-xs font-semibold text-[#60A5FA]">
-                <Bot className="size-3.5" />
-                Không biết bắt đầu từ Điều nào?
-              </div>
-              <p className="mt-3 text-sm leading-relaxed text-slate-300">
-                Mô tả tình huống của bạn, trợ lý AI sẽ chỉ ra các Điều luật liên quan kèm trích dẫn để bạn đọc tiếp tại đây.
-              </p>
-              <Button
-                variant="accent"
-                size="sm"
-                onClick={() =>
-                  setChatRequest({
-                    prompt: query.trim() ? `Tra cứu quy định liên quan đến: ${query.trim()}` : '',
-                    contextLabel: 'Thư viện pháp luật LƯU HÀNH',
-                    nonce: Date.now(),
-                  })
-                }
-                className="group/cta mt-4 w-full"
-              >
-                Hỏi trợ lý AI ngay
-                <ArrowRight className="size-4 transition-transform group-hover/cta:translate-x-1" />
-              </Button>
-            </div>
-          </div>
-
         </aside>
       </main>
 

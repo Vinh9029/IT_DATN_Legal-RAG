@@ -106,4 +106,4 @@ python evol_instruct/scripts/13_train_routing_classifier.py
 
 
 ##Fast-running Backend sever:
-.venv\Scripts\uvicorn.exe src.api.main:app --reload --host 0.0.0.0 --port 8000
+cd backend && .venv\Scripts\uvicorn.exe src.api.main:app --reload --host 0.0.0.0 --port 8000

@@ -9,7 +9,6 @@ import {
   Brain,
   ChevronDown,
   ChevronRight,
-  Cpu,
   ExternalLink,
   HelpCircle,
   Sparkles,
@@ -18,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { Button, cn } from './ui/button';
+import { Model_selector } from './Model_selector';
 import { Thinking_indicator } from './Thinking_indicator';
 import { streamQuickChat } from '@/lib/chat-service';
 import { LLM_MODEL_OPTIONS, getLlmModelOption, type LlmModelOption } from '@/lib/llm-options';
@@ -617,21 +617,13 @@ export const Floating_chatbot: React.FC<FloatingChatbotProps> = ({
 
             {/* Compact Model + Qwen3-only Thinking bar */}
             <div className="flex items-center justify-between gap-2">
-              <label className="inline-flex min-w-0 flex-1 items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] text-slate-600">
-                <Cpu className="size-3 shrink-0 text-[#2563EB]" />
-                <select
-                  aria-label="Chọn mô hình AI"
-                  value={selectedModelId}
-                  onChange={(e) => handleSelectModel(e.target.value as LlmModelOption['id'])}
-                  className="w-full truncate bg-transparent text-[11px] font-medium focus:outline-none cursor-pointer"
-                >
-                  {LLM_MODEL_OPTIONS.map((opt) => (
-                    <option key={opt.id} value={opt.id}>
-                      {opt.shortLabel}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <Model_selector
+                options={LLM_MODEL_OPTIONS}
+                value={selectedModelId}
+                onChange={handleSelectModel}
+                compact
+                fullWidth
+              />
 
               {selectedModel.supportsNativeThinking && (
                 <button
@@ -639,10 +631,10 @@ export const Floating_chatbot: React.FC<FloatingChatbotProps> = ({
                   onClick={toggleThinkingMode}
                   aria-pressed={thinkingEnabled}
                   className={cn(
-                    'inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-semibold transition-colors cursor-pointer',
+                    'inline-flex shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition-all duration-200 cursor-pointer',
                     thinkingEnabled
                       ? 'border-[#2563EB] bg-[#2563EB]/10 text-[#2563EB]'
-                      : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-slate-300',
+                      : 'border-slate-200 bg-slate-50/90 text-slate-600 hover:border-slate-300 hover:bg-white',
                   )}
                 >
                   <Brain className="size-3" />

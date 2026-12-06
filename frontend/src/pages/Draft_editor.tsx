@@ -148,6 +148,9 @@ const Workspace: React.FC<{ draft: Draft; template: DraftTemplate; onCreated: (d
   const [chat, setChat] = useState<ChatMessage[]>(() => (Array.isArray(draft.chat) ? draft.chat : []));
   const [activeField, setActiveField] = useState<string | null>(null);
   const [aiOpen, setAiOpen] = useState(() => window.matchMedia('(min-width: 1024px)').matches);
+  const [aiPanelWidth, setAiPanelWidth] = useState<number>(380);
+  const [isResizingAi, setIsResizingAi] = useState(false);
+  const isResizingAiRef = useRef(false);
   const [outlineOpen, setOutlineOpen] = useState(false);
   const [aiStatus, setAiStatus] = useState<AssistantStatus | null>(null);
   const modelOptions = useMemo(
@@ -483,6 +486,28 @@ const Workspace: React.FC<{ draft: Draft; template: DraftTemplate; onCreated: (d
     };
   }, [flush, exportPdf, undo, redo]);
 
+  useEffect(() => {
+    const handleMouseMove = (e: MouseEvent) => {
+      if (!isResizingAiRef.current) return;
+      const maxW = Math.min(760, Math.floor(window.innerWidth * 0.65));
+      const newWidth = Math.max(320, Math.min(maxW, window.innerWidth - e.clientX));
+      setAiPanelWidth(newWidth);
+    };
+    const handleMouseUp = () => {
+      if (!isResizingAiRef.current) return;
+      isResizingAiRef.current = false;
+      setIsResizingAi(false);
+      document.body.style.cursor = 'default';
+      document.body.style.userSelect = 'auto';
+    };
+    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('mouseup', handleMouseUp);
+    return () => {
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('mouseup', handleMouseUp);
+    };
+  }, []);
+
   // ── Số liệu hiển thị ──
   const progress = progressOf(template, values);
   const missing = template.fields.filter((f) => f.required && !isFilled(values[f.id]));
@@ -607,9 +632,39 @@ const Workspace: React.FC<{ draft: Draft; template: DraftTemplate; onCreated: (d
           </div>
         </main>
 
-        {/* Trợ lý — màn hình vừa trở lên: cột phải co giãn mượt */}
-        <div className={cn('hidden shrink-0 overflow-hidden border-l bg-white transition-[width,border-color] duration-300 ease-out md:block', aiOpen ? 'w-[380px] border-slate-200' : 'w-0 border-transparent')}>
-          <div className="h-full w-[380px]">{assistant()}</div>
+        {/* Trợ lý — màn hình vừa trở lên: cột phải kéo mở rộng về trái & co giãn mượt */}
+        <div
+          style={{ width: aiOpen ? aiPanelWidth : 0 }}
+          className={cn(
+            'relative hidden shrink-0 overflow-hidden border-l bg-white md:block',
+            isResizingAi ? 'transition-none' : 'transition-[width,border-color] duration-300 ease-out',
+            aiOpen ? 'border-slate-200' : 'border-transparent',
+          )}
+        >
+          {aiOpen && (
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Kéo để thay đổi độ rộng Trợ lý soạn thảo"
+              title="Kéo sang trái/phải để thay đổi độ rộng"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                isResizingAiRef.current = true;
+                setIsResizingAi(true);
+                document.body.style.cursor = 'col-resize';
+                document.body.style.userSelect = 'none';
+              }}
+              className="group absolute inset-y-0 left-0 z-20 flex w-2.5 -translate-x-1/2 cursor-col-resize items-center justify-center"
+            >
+              <div
+                className={cn(
+                  'h-12 w-1 rounded-full transition-colors',
+                  isResizingAi ? 'bg-[#2563EB]' : 'bg-slate-300/80 group-hover:bg-[#2563EB]',
+                )}
+              />
+            </div>
+          )}
+          <div className="h-full" style={{ width: aiPanelWidth }}>{assistant()}</div>
         </div>
       </div>
 

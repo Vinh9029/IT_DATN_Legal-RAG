@@ -1,6 +1,7 @@
 import re
 import time
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from fastapi import APIRouter
 from fastapi.responses import StreamingResponse
@@ -128,28 +129,36 @@ def _get_retrievers():
     return _dense_retriever, _sparse_retriever, _graph_expander, _reranker, _generator, _query_rewriter, _chunks_cache
 
 
-def _run_retrieval_pipeline(request: QueryRequest):
-    """Chạy Stage 0 (slash tools) -> Stage 4 (rerank), dùng chung cho /query và /query/stream."""
-    dense_r, sparse_r, graph_r, reranker, generator, rewriter, cache = _get_retrievers()
+def _run_stage0_web_tools(request: QueryRequest, slash_cmd: str | None, effective_query: str, generator: LegalGenerator):
+    """Thực thi Stage 0 (Slash Command / Web Function Calling) độc lập để chạy song song với RAG."""
+    try:
+        if slash_cmd == "/tools":
+            sel_provider, sel_model = generator._resolve_backend(request.llm_provider, request.llm_model)
+            return run_llm_tool_calling_round(
+                query=effective_query,
+                provider=sel_provider,
+                model=sel_model,
+                ollama_host=OLLAMA_HOST,
+                lmstudio_client=generator.client,
+            )
+        if slash_cmd and slash_cmd != "/rag":
+            return execute_slash_command(slash_cmd, effective_query)
+    except Exception as e:
+        logger.warning(f"Stage 0 (Web Tools {slash_cmd}) lỗi, tiếp tục với RAG: {e}")
+    return None, []
 
-    slash_cmd, clean_query = parse_slash_command(request.query, request.slash_command)
-    effective_query = clean_query or request.query
 
-    # ─── Stage 0: Slash Command / Web Function Calling ────────────────────
-    extra_web_context = None
-    raw_tool_outputs = []
-    if slash_cmd == "/tools":
-        sel_provider, sel_model = generator._resolve_backend(request.llm_provider, request.llm_model)
-        extra_web_context, raw_tool_outputs = run_llm_tool_calling_round(
-            query=effective_query,
-            provider=sel_provider,
-            model=sel_model,
-            ollama_host=OLLAMA_HOST,
-            lmstudio_client=generator.client,
-        )
-    elif slash_cmd and slash_cmd != "/rag":
-        extra_web_context, raw_tool_outputs = execute_slash_command(slash_cmd, effective_query)
-
+def _run_rag_stages_1_to_4(
+    request: QueryRequest,
+    effective_query: str,
+    dense_r: DenseRetriever,
+    sparse_r: SparseRetriever,
+    graph_r: GraphExpander,
+    reranker: CrossEncoderReranker,
+    rewriter: QueryRewriter,
+    cache: dict,
+):
+    """Chạy Stage 1 (Rewrite) -> Stage 2 (Hybrid) -> Stage 3 (Graph) -> Stage 4 (Rerank)."""
     # ─── Stage 1: PhoBERT Classifier (User Input) + User Prompt Rewrite ─────
     try:
         rewritten = rewriter.rewrite(
@@ -174,8 +183,11 @@ def _run_retrieval_pipeline(request: QueryRequest):
     )
 
     # ─── Stage 2A & 2B: Parallel Retrieval ───────────────────
-    sparse_results = sparse_r.search(retrieval_query, top_k=request.top_k * search_multiplier)
-    dense_results = dense_r.search(retrieval_query, top_k=request.top_k * search_multiplier)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        sparse_future = pool.submit(sparse_r.search, retrieval_query, request.top_k * search_multiplier)
+        dense_future = pool.submit(dense_r.search, retrieval_query, request.top_k * search_multiplier)
+        sparse_results = sparse_future.result()
+        dense_results = dense_future.result()
 
     for res in dense_results:
         cached = cache.get(res["chunk_id"])
@@ -206,6 +218,47 @@ def _run_retrieval_pipeline(request: QueryRequest):
         top_k=request.top_k
     )
     logger.info(f"Stage 4 (Rerank) done | top_k={len(reranked)}")
+    return reranked
+
+
+def _run_retrieval_pipeline(request: QueryRequest):
+    """Chạy song song Stage 0 (slash/web tools) và Stage 1–4 (RAG), dùng chung cho /query và /query/stream."""
+    dense_r, sparse_r, graph_r, reranker, generator, rewriter, cache = _get_retrievers()
+
+    slash_cmd, clean_query = parse_slash_command(request.query, request.slash_command)
+    effective_query = clean_query or request.query
+
+    has_web_stage = bool(slash_cmd and slash_cmd != "/rag")
+    if has_web_stage:
+        t0 = time.time()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            stage0_future = pool.submit(_run_stage0_web_tools, request, slash_cmd, effective_query, generator)
+            rag_future = pool.submit(
+                _run_rag_stages_1_to_4,
+                request,
+                effective_query,
+                dense_r,
+                sparse_r,
+                graph_r,
+                reranker,
+                rewriter,
+                cache,
+            )
+            extra_web_context, raw_tool_outputs = stage0_future.result()
+            reranked = rag_future.result()
+        logger.info(f"Parallel Stage 0 ({slash_cmd}) + Stage 1–4 done in {time.time() - t0:.2f}s")
+    else:
+        extra_web_context, raw_tool_outputs = None, []
+        reranked = _run_rag_stages_1_to_4(
+            request,
+            effective_query,
+            dense_r,
+            sparse_r,
+            graph_r,
+            reranker,
+            rewriter,
+            cache,
+        )
 
     results = [
         RetrievedChunk(

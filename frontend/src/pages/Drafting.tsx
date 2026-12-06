@@ -101,52 +101,7 @@ const DraftingHome: React.FC = () => {
       </section>
 
       <main className="mx-auto max-w-6xl space-y-14 px-5 py-10 md:px-10">
-        {/* Biểu mẫu */}
-        <section>
-          <div className="mb-5 flex flex-wrap items-center justify-between gap-4">
-            <h2 className="font-display text-lg uppercase">Biểu mẫu</h2>
-            {categories.length > 1 && (
-              <div className="flex flex-wrap gap-2">
-                {[ALL, ...categories].map((c) => (
-                  <button
-                    key={c}
-                    type="button"
-                    onClick={() => setCategory(c)}
-                    className={cn(
-                      'rounded-full border px-3.5 py-1.5 text-sm font-medium transition-all duration-200 cursor-pointer',
-                      category === c ? 'border-[#0F172A] bg-[#0F172A] text-white shadow-sm' : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:text-[#0F172A]',
-                    )}
-                  >
-                    {c === ALL ? 'Tất cả' : c}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <div className={GRID}>
-            {visibleTemplates.map((t, i) => (
-              <Template_card key={t.id} template={t} onStart={() => start(t)} style={{ animationDelay: `${i * 60}ms` }} />
-            ))}
-            <Blank_template_card
-              template={CUSTOM_BLANK_TEMPLATE}
-              onStart={() => start(CUSTOM_BLANK_TEMPLATE)}
-              style={{ animationDelay: `${visibleTemplates.length * 60}ms` }}
-            />
-          </div>
-
-          {!user && !authLoading && (
-            <p className="community-rise mt-8 text-sm text-slate-500">
-              <button type="button" onClick={() => requireLogin()} className="inline-flex items-center gap-1.5 font-semibold text-[#2563EB] hover:text-[#1D4ED8] cursor-pointer">
-                <LogIn className="size-4" />
-                Đăng nhập
-              </button>{' '}
-              để soạn và lưu văn bản vào tài khoản.
-            </p>
-          )}
-        </section>
-
-        {/* Lịch sử soạn thảo — chỉ hiện khi đã có văn bản */}
+        {/* Lịch sử soạn thảo (hiển thị ngay trên cùng khi đã có văn bản dang dở) */}
         {drafts && (drafts.status !== 'ready' || drafts.items.length > 0) && (
           <section className="community-rise">
             <div className="mb-5 flex items-baseline justify-between gap-4">
@@ -190,6 +145,51 @@ const DraftingHome: React.FC = () => {
             )}
           </section>
         )}
+
+        {/* Biểu mẫu */}
+        <section>
+          <div className="mb-5 flex flex-wrap items-center justify-between gap-4">
+            <h2 className="font-display text-lg uppercase">Biểu mẫu</h2>
+            {categories.length > 1 && (
+              <div className="flex flex-wrap gap-2">
+                {[ALL, ...categories].map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    onClick={() => setCategory(c)}
+                    className={cn(
+                      'rounded-full border px-3.5 py-1.5 text-sm font-medium transition-all duration-200 cursor-pointer',
+                      category === c ? 'border-[#0F172A] bg-[#0F172A] text-white shadow-sm' : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:text-[#0F172A]',
+                    )}
+                  >
+                    {c === ALL ? 'Tất cả' : c}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className={GRID}>
+            <Blank_template_card
+              template={CUSTOM_BLANK_TEMPLATE}
+              onStart={() => start(CUSTOM_BLANK_TEMPLATE)}
+              style={{ animationDelay: '0ms' }}
+            />
+            {visibleTemplates.map((t, i) => (
+              <Template_card key={t.id} template={t} onStart={() => start(t)} style={{ animationDelay: `${(i + 1) * 60}ms` }} />
+            ))}
+          </div>
+
+          {!user && !authLoading && (
+            <p className="community-rise mt-8 text-sm text-slate-500">
+              <button type="button" onClick={() => requireLogin()} className="inline-flex items-center gap-1.5 font-semibold text-[#2563EB] hover:text-[#1D4ED8] cursor-pointer">
+                <LogIn className="size-4" />
+                Đăng nhập
+              </button>{' '}
+              để soạn và lưu văn bản vào tài khoản.
+            </p>
+          )}
+        </section>
       </main>
 
       {toast && (
@@ -242,7 +242,7 @@ const Blank_template_card: React.FC<{ template: DraftTemplate; onStart: () => vo
     <h3 className="mt-3 truncate font-bold text-[#0F172A] transition-colors group-hover:text-[#2563EB]">
       {template.title}
     </h3>
-    <p className="mt-0.5 truncate text-sm text-slate-500">Phôi trắng · Trợ lý Gemini</p>
+    <p className="mt-0.5 truncate text-sm text-slate-500">Phôi trắng · Gemini &amp; Qwen</p>
   </button>
 );
 

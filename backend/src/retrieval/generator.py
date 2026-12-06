@@ -321,7 +321,7 @@ class LegalGenerator:
 
         # ── Chọn backend mặc định: Gemini ưu tiên nếu có key ──────────────
         _gemini_key = gemini_api_key or os.getenv("GEMINI_API_KEY", "")
-        _gemini_model = gemini_model or os.getenv("GEMINI_MODEL", "gemini-2.0-flash")
+        _gemini_model = gemini_model or os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
 
         if _gemini_key and _GEMINI_AVAILABLE:
             self._gemini_client = genai.Client(api_key=_gemini_key)
