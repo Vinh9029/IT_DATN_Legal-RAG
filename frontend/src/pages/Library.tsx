@@ -2,6 +2,7 @@ import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'r
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { AlertCircle, ArrowRight, Bot, Lightbulb, Loader2, RefreshCw, Search, SearchX, X } from 'lucide-react';
 import { Header } from '@/components/header';
+import { Footer } from '@/components/Footer';
 import { Button, cn } from '@/components/ui/button';
 import { Floating_chatbot, type FloatingChatbotRequest } from '@/components/Floating_chatbot';
 import { Law_card } from '@/components/library/Law_card';
@@ -287,6 +288,8 @@ export const Library: React.FC = () => {
           </div>
         </aside>
       </main>
+
+      <Footer />
 
       <Floating_chatbot mode="library" externalRequest={chatRequest} />
     </div>

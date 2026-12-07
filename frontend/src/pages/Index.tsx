@@ -1,6 +1,7 @@
 import React from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Header } from '@/components/header';
+import { Footer } from '@/components/Footer';
 
 import { Button } from '@/components/ui/button';
 import { Hero_chat_demo } from '@/components/Hero_chat_demo';
@@ -239,18 +240,7 @@ export const Index: React.FC = () => {
       </main>
 
       {/* FOOTER */}
-      <footer className="border-t border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-7xl flex-col gap-8 px-5 py-10 md:flex-row md:items-end md:justify-between md:px-10">
-          <div>
-            <p className="font-display text-2xl uppercase text-[#0F172A]">LƯU HÀNH</p>
-            <p className="mt-2 text-base text-slate-500">Pháp luật Việt Nam được trình bày để dễ tiếp cận & áp dụng.</p>
-          </div>
-          <div className="flex flex-col gap-2 text-sm text-slate-500 md:text-right">
-            <span>© 2026 LƯU HÀNH Legal RAG · Nội dung mang tính chất tham khảo</span>
-            <span className="text-xs text-slate-400">Tích hợp Supabase Engine & AI RAG System</span>
-          </div>
-        </div>
-      </footer>
+      <Footer />
 
       {/* FLOATING CHATBOT WIDGET */}
       <Floating_chatbot />

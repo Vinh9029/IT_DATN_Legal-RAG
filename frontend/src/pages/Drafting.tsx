@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { AlertCircle, LogIn, Plus, RefreshCw, Trash2, X } from 'lucide-react';
 import { Header } from '@/components/header';
+import { Footer } from '@/components/Footer';
 import { Button, cn } from '@/components/ui/button';
 import { Paper } from '@/components/drafting/Paper';
 import { Login_gate_provider } from '@/components/Login_gate_provider';
@@ -191,6 +192,8 @@ const DraftingHome: React.FC = () => {
           )}
         </section>
       </main>
+
+      <Footer />
 
       {toast && (
         <div key={toast.id} className="fixed inset-x-0 bottom-6 z-50 flex justify-center px-4">
