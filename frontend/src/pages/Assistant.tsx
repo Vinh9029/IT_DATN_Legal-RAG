@@ -10,12 +10,14 @@ import { Citation_report } from '@/components/Citation_report';
 import { Model_selector } from '@/components/Model_selector';
 import { Thinking_indicator } from '@/components/Thinking_indicator';
 import { Profile_modal } from '@/components/Profile_modal';
+import { Autosize_textarea } from '@/components/community/Autosize_textarea';
 import { useAuth } from '@/lib/auth-context';
 import { useLibraryIndex } from '@/lib/library/hooks';
 import { lawPath, libraryService, normalizeArticleNumber } from '@/lib/library/library-service';
 import { 
   SUGGESTED_QUESTIONS, 
-  streamLegalAnswer 
+  streamLegalAnswer,
+  extractDocumentText,
 } from '@/lib/chat-service';
 import {
   LLM_MODEL_OPTIONS,
@@ -75,7 +77,10 @@ import {
   Wrench,
   Paperclip,
   FileText,
-  Upload
+  Upload,
+  Loader2,
+  AlertTriangle,
+  AlertCircle,
 } from 'lucide-react';
 
 interface AttachedFileItem {
@@ -83,8 +88,11 @@ interface AttachedFileItem {
   name: string;
   size: number;
   type: string;
-  previewUrl?: string;
   textContent?: string;
+  status: 'loading' | 'ready' | 'warning' | 'error';
+  message?: string;
+  truncated?: boolean;
+  charCount?: number;
 }
 
 
@@ -141,7 +149,7 @@ export const Assistant: React.FC = () => {
   const [slashActiveIdx, setSlashActiveIdx] = useState(0);
   const inputTextareaRef = useRef<HTMLTextAreaElement>(null);
 
-  // File upload state (chỉ hiển thị khi chọn model hỗ trợ Vision như Qwen3.5:4B)
+  // File upload state (hỗ trợ trích xuất văn bản .pdf, .docx, .txt, .md, .csv, .json, .log cho mọi model)
   const [attachedFiles, setAttachedFiles] = useState<AttachedFileItem[]>([]);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -154,52 +162,154 @@ export const Assistant: React.FC = () => {
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   };
 
+  const MAX_ATTACH_BYTES = 10 * 1024 * 1024; // 10 MB
+  const MAX_TEXT_CHARS = 12000;
+
+  const updateAttachedFile = (id: string, patch: Partial<AttachedFileItem>) => {
+    setAttachedFiles((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, ...patch } : item))
+    );
+  };
+
   const handleFilesSelected = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
     const incoming = Array.from(fileList).slice(0, 5);
-    const items: AttachedFileItem[] = await Promise.all(
-      incoming.map(async (file) => {
-        const id = `file-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-        const isImage = file.type.startsWith('image/');
-        const isText =
-          file.type.startsWith('text/') ||
-          /\.(txt|md|csv|json|log)$/i.test(file.name);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
 
-        let previewUrl: string | undefined;
-        let textContent: string | undefined;
+    const placeholders: { file: File; item: AttachedFileItem; kind: 'text' | 'extract' | 'unsupported' | 'too_large' | 'doc_legacy' }[] = incoming.map((file) => {
+      const id = `file-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const lowerName = file.name.toLowerCase();
+      const isText = file.type.startsWith('text/') || /\.(txt|md|csv|json|log)$/i.test(lowerName);
+      const isPdfOrDocx = /\.(pdf|docx)$/i.test(lowerName);
+      const isLegacyDoc = /\.doc$/i.test(lowerName);
 
-        if (isImage) {
-          previewUrl = URL.createObjectURL(file);
-        } else if (isText && file.size <= 512 * 1024) {
-          try {
-            textContent = (await file.text()).slice(0, 8000);
-          } catch {
-            // ignore read error
-          }
-        }
-
+      if (file.size > MAX_ATTACH_BYTES) {
         return {
+          file,
+          kind: 'too_large',
+          item: {
+            id,
+            name: file.name,
+            size: file.size,
+            type: file.type,
+            status: 'error',
+            message: 'Tệp vượt quá giới hạn 10 MB.',
+          },
+        };
+      }
+      if (isLegacyDoc) {
+        return {
+          file,
+          kind: 'doc_legacy',
+          item: {
+            id,
+            name: file.name,
+            size: file.size,
+            type: file.type,
+            status: 'error',
+            message: 'Định dạng .doc cũ chưa được hỗ trợ. Vui lòng chuyển sang .docx hoặc .pdf.',
+          },
+        };
+      }
+      if (!isText && !isPdfOrDocx) {
+        return {
+          file,
+          kind: 'unsupported',
+          item: {
+            id,
+            name: file.name,
+            size: file.size,
+            type: file.type,
+            status: 'error',
+            message: 'Chỉ hỗ trợ .pdf, .docx, .txt, .md, .csv, .json, .log.',
+          },
+        };
+      }
+      return {
+        file,
+        kind: isText ? 'text' : 'extract',
+        item: {
           id,
           name: file.name,
           size: file.size,
           type: file.type,
-          previewUrl,
-          textContent,
-        };
+          status: 'loading',
+          message: isText ? 'Đang đọc văn bản...' : 'Đang trích xuất nội dung...',
+        },
+      };
+    });
+
+    setAttachedFiles((prev) => [...prev, ...placeholders.map((p) => p.item)].slice(0, 5));
+
+    await Promise.all(
+      placeholders.map(async ({ file, item, kind }) => {
+        if (kind === 'text') {
+          try {
+            const rawText = (await file.text()).trim();
+            const truncated = rawText.length > MAX_TEXT_CHARS;
+            const text = truncated ? rawText.slice(0, MAX_TEXT_CHARS) : rawText;
+            if (!text) {
+              updateAttachedFile(item.id, {
+                status: 'warning',
+                textContent: '',
+                charCount: 0,
+                message: 'Tệp văn bản trống.',
+              });
+            } else {
+              updateAttachedFile(item.id, {
+                status: 'ready',
+                textContent: text,
+                charCount: text.length,
+                truncated,
+                message: truncated ? `Đã lấy ${MAX_TEXT_CHARS.toLocaleString('vi-VN')} ký tự đầu.` : undefined,
+              });
+            }
+          } catch {
+            updateAttachedFile(item.id, {
+              status: 'error',
+              message: 'Không thể đọc nội dung tệp văn bản.',
+            });
+          }
+        } else if (kind === 'extract') {
+          try {
+            const res = await extractDocumentText(file);
+            if (res.is_scanned_pdf || !res.text.trim()) {
+              updateAttachedFile(item.id, {
+                status: 'warning',
+                textContent: '',
+                charCount: 0,
+                truncated: false,
+                message:
+                  res.warning ||
+                  'Không trích xuất được văn bản (có thể là PDF dạng ảnh scan chưa hỗ trợ OCR).',
+              });
+            } else {
+              updateAttachedFile(item.id, {
+                status: 'ready',
+                textContent: res.text,
+                charCount: res.char_count,
+                truncated: res.truncated,
+                message: res.warning || undefined,
+              });
+            }
+          } catch (err) {
+            updateAttachedFile(item.id, {
+              status: 'error',
+              message:
+                err instanceof Error
+                  ? err.message
+                  : 'Không thể trích xuất nội dung tệp. Hãy đảm bảo Backend đang chạy.',
+            });
+          }
+        }
       })
     );
-    setAttachedFiles((prev) => [...prev, ...items].slice(0, 5));
-    if (fileInputRef.current) {
-      fileInputRef.current.value = '';
-    }
   };
 
   const handleRemoveAttachedFile = (id: string) => {
-    setAttachedFiles((prev) => {
-      const target = prev.find((f) => f.id === id);
-      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
-      return prev.filter((f) => f.id !== id);
-    });
+    setAttachedFiles((prev) => prev.filter((f) => f.id !== id));
   };
 
   const handleSelectModel = (id: LlmModelOption['id']) => {
@@ -257,6 +367,7 @@ export const Assistant: React.FC = () => {
   const [activeBranchMsgId, setActiveBranchMsgId] = useState<string | null>(null);
   const [branchInput, setBranchInput] = useState('');
   const [isBranchGenerating, setIsBranchGenerating] = useState(false);
+  const [isBranchInputExpanded, setIsBranchInputExpanded] = useState(false);
   const [rightPanelWidth, setRightPanelWidth] = useState<number>(400); // 1/3 màn hình
   const [isPanelExpanded, setIsPanelExpanded] = useState<boolean>(false);
   const isResizingRef = useRef(false);
@@ -419,16 +530,33 @@ export const Assistant: React.FC = () => {
 
   const handleOpenBranch = (msg: ChatMessage) => {
     if (!currentThread) return;
-    createOrGetBranch(currentThread.id, msg.id, msg.content);
+    const branch = createOrGetBranch(currentThread.id, msg.id, msg.content);
+    const freshThread = getThread(currentThread.id);
+    if (freshThread) {
+      setCurrentThread({ ...freshThread, messages: freshThread.messages.map(m => ({ ...m })) });
+    } else if (branch) {
+      setCurrentThread(prev =>
+        prev
+          ? {
+              ...prev,
+              messages: prev.messages.map(m =>
+                m.id === msg.id ? { ...m, branch } : m
+              ),
+            }
+          : null
+      );
+    }
     setActiveBranchMsgId(msg.id);
-    setCurrentThread({ ...currentThread });
     setThreads(getThreads());
   };
 
   const handleSendBranchPrompt = async () => {
     if (!branchInput.trim() || !activeBranchMsgId || !currentThread || isBranchGenerating) return;
     const query = branchInput.trim();
+    const threadId = currentThread.id;
+    const parentMsgId = activeBranchMsgId;
     setBranchInput('');
+    setIsBranchInputExpanded(false);
     stickBranchRef.current = true;
 
     const userSubMsg: SubThreadItem = {
@@ -437,10 +565,6 @@ export const Assistant: React.FC = () => {
       content: query,
       timestamp: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })
     };
-
-    addMessageToBranch(currentThread.id, activeBranchMsgId, userSubMsg);
-    setCurrentThread({ ...currentThread });
-    setThreads(getThreads());
 
     const aiSubMsgId = 'submsg-ai-' + Date.now();
     const initialAiSubMsg: SubThreadItem = {
@@ -451,83 +575,89 @@ export const Assistant: React.FC = () => {
       isStreaming: true
     };
 
-    addMessageToBranch(currentThread.id, activeBranchMsgId, initialAiSubMsg);
-    setCurrentThread({ ...currentThread });
+    const syncBranchState = (messages: SubThreadItem[]) => {
+      updateBranchMessages(threadId, parentMsgId, messages);
+      setCurrentThread(prev =>
+        prev && prev.id === threadId
+          ? {
+              ...prev,
+              messages: prev.messages.map(m =>
+                m.id === parentMsgId && m.branch
+                  ? { ...m, branch: { ...m.branch, messages: [...messages] } }
+                  : m
+              ),
+            }
+          : prev
+      );
+    };
+
+    addMessageToBranch(threadId, parentMsgId, userSubMsg);
+    addMessageToBranch(threadId, parentMsgId, initialAiSubMsg);
+
+    const freshAfterAdd = getThread(threadId);
+    const parentMsg = freshAfterAdd?.messages.find(m => m.id === parentMsgId);
+    let currentBranchMessages: SubThreadItem[] = parentMsg?.branch?.messages
+      ? [...parentMsg.branch.messages]
+      : [userSubMsg, initialAiSubMsg];
+
+    if (freshAfterAdd) {
+      setCurrentThread({ ...freshAfterAdd, messages: freshAfterAdd.messages.map(m => ({ ...m })) });
+    }
+    setThreads(getThreads());
     setIsBranchGenerating(true);
 
     branchAbortControllerRef.current = new AbortController();
 
     const effectiveThinking = selectedModel.supportsNativeThinking && thinkingEnabled;
-    const parentMsg = currentThread.messages.find(m => m.id === activeBranchMsgId);
-    const branchHistory = (parentMsg?.branch?.messages || [])
+    const branchHistory = currentBranchMessages
       .filter(m => !m.isStreaming && m.id !== aiSubMsgId && m.id !== userSubMsg.id && m.content.trim())
       .slice(-14)
       .map(m => ({ role: m.sender as 'user' | 'assistant', content: m.content }));
-    const contextPrompt = `[Ngữ cảnh phản hồi pháp lý: "${parentMsg?.content.substring(0, 300)}..."]\n\nCâu hỏi tiếp nối: ${query}`;
+    const contextPrompt = `[Ngữ cảnh phản hồi pháp lý: "${(parentMsg?.content || '').substring(0, 300)}..."]\n\nCâu hỏi tiếp nối: ${query}`;
 
     await streamLegalAnswer(
       contextPrompt,
       {
         onToolCalls: (toolCalls) => {
-          const currentMsg = currentThread.messages.find(m => m.id === activeBranchMsgId);
-          if (currentMsg?.branch) {
-            const updated = currentMsg.branch.messages.map(m =>
-              m.id === aiSubMsgId ? { ...m, toolCalls } : m
-            );
-            updateBranchMessages(currentThread.id, activeBranchMsgId, updated);
-            setCurrentThread({ ...currentThread });
-          }
+          currentBranchMessages = currentBranchMessages.map(m =>
+            m.id === aiSubMsgId ? { ...m, toolCalls } : m
+          );
+          syncBranchState(currentBranchMessages);
         },
         onThinkingChunk: (thinkingContent) => {
-          const currentMsg = currentThread.messages.find(m => m.id === activeBranchMsgId);
-          if (currentMsg?.branch) {
-            const updated = currentMsg.branch.messages.map(m =>
-              m.id === aiSubMsgId ? { ...m, thinkingContent, isStreaming: true } : m
-            );
-            updateBranchMessages(currentThread.id, activeBranchMsgId, updated);
-            setCurrentThread({ ...currentThread });
-          }
+          currentBranchMessages = currentBranchMessages.map(m =>
+            m.id === aiSubMsgId ? { ...m, thinkingContent, isStreaming: true } : m
+          );
+          syncBranchState(currentBranchMessages);
         },
         onChunk: (chunkText) => {
-          const currentMsg = currentThread.messages.find(m => m.id === activeBranchMsgId);
-          if (currentMsg?.branch) {
-            const updated = currentMsg.branch.messages.map(m => 
-              m.id === aiSubMsgId ? { ...m, content: chunkText, isStreaming: true } : m
-            );
-            updateBranchMessages(currentThread.id, activeBranchMsgId, updated);
-            setCurrentThread({ ...currentThread });
-          }
+          currentBranchMessages = currentBranchMessages.map(m =>
+            m.id === aiSubMsgId ? { ...m, content: chunkText, isStreaming: true } : m
+          );
+          syncBranchState(currentBranchMessages);
         },
         onComplete: (fullText, _verbose, meta) => {
-          const currentMsg = currentThread.messages.find(m => m.id === activeBranchMsgId);
-          if (currentMsg?.branch) {
-            const updated = currentMsg.branch.messages.map(m => 
-              m.id === aiSubMsgId
-                ? {
-                    ...m,
-                    content: fullText,
-                    isStreaming: false,
-                    thinkingContent: meta?.thinkingContent ?? m.thinkingContent,
-                    modelUsed: meta?.modelUsed,
-                    toolCalls: meta?.toolCalls ?? m.toolCalls,
-                  }
-                : m
-            );
-            updateBranchMessages(currentThread.id, activeBranchMsgId, updated);
-            setCurrentThread({ ...currentThread });
-            setThreads(getThreads());
-          }
+          currentBranchMessages = currentBranchMessages.map(m =>
+            m.id === aiSubMsgId
+              ? {
+                  ...m,
+                  content: fullText,
+                  isStreaming: false,
+                  thinkingContent: meta?.thinkingContent ?? m.thinkingContent,
+                  modelUsed: meta?.modelUsed,
+                  toolCalls: meta?.toolCalls ?? m.toolCalls,
+                }
+              : m
+          );
+          syncBranchState(currentBranchMessages);
+          setThreads(getThreads());
           setIsBranchGenerating(false);
         },
         onError: (err) => {
-          const currentMsg = currentThread.messages.find(m => m.id === activeBranchMsgId);
-          if (currentMsg?.branch) {
-            const updated = currentMsg.branch.messages.map(m => 
-              m.id === aiSubMsgId ? { ...m, content: `⚠️ Lỗi: ${err.message}`, isStreaming: false } : m
-            );
-            updateBranchMessages(currentThread.id, activeBranchMsgId, updated);
-            setCurrentThread({ ...currentThread });
-          }
+          currentBranchMessages = currentBranchMessages.map(m =>
+            m.id === aiSubMsgId ? { ...m, content: `⚠️ Lỗi: ${err.message}`, isStreaming: false } : m
+          );
+          syncBranchState(currentBranchMessages);
           setIsBranchGenerating(false);
         }
       },
@@ -537,7 +667,7 @@ export const Assistant: React.FC = () => {
         llmModel: selectedModel.model,
         thinking: effectiveThinking,
         history: branchHistory,
-        sessionId: `${currentThread.id}:${activeBranchMsgId}`,
+        sessionId: `${threadId}:${parentMsgId}`,
       }
     );
   };
@@ -561,32 +691,31 @@ export const Assistant: React.FC = () => {
     }
   };
 
+  const hasLoadingAttachments = attachedFiles.some((f) => f.status === 'loading');
+  const readyAttachments = attachedFiles.filter((f) => f.status === 'ready' && f.textContent);
+
   const handleSendPrompt = async (textToSend?: string) => {
     const rawQuery = (textToSend || inputQuery).trim();
-    const activeAttachments = selectedModel.supportsVision ? attachedFiles : [];
-    if ((!rawQuery && activeAttachments.length === 0) || isGenerating || !currentThread) return;
+    if (hasLoadingAttachments) return;
+    if ((!rawQuery && readyAttachments.length === 0) || isGenerating || !currentThread) return;
 
-    const attachmentNames = activeAttachments.map((f) => f.name);
+    const attachmentNames = readyAttachments.map((f) => f.name);
     const displayContent =
-      activeAttachments.length > 0
-        ? `${rawQuery || 'Phân tích tài liệu / hình ảnh đính kèm'}\n\n📎 Đính kèm (${activeAttachments.length}): ${attachmentNames.join(', ')}`
+      readyAttachments.length > 0
+        ? `${rawQuery || 'Phân tích nội dung tài liệu đính kèm'}\n\n📎 Đính kèm (${readyAttachments.length}): ${attachmentNames.join(', ')}`
         : rawQuery;
 
-    const textAttachmentsContext = activeAttachments
-      .filter((f) => f.textContent)
+    const textAttachmentsContext = readyAttachments
       .map((f) => `[Nội dung tệp đính kèm: ${f.name}]\n${f.textContent}`)
       .join('\n\n');
 
     const query = textAttachmentsContext
       ? `${rawQuery || 'Phân tích nội dung tài liệu đính kèm:'}\n\n${textAttachmentsContext}`
-      : rawQuery || `Phân tích tệp đính kèm: ${attachmentNames.join(', ')}`;
+      : rawQuery;
 
     setInputQuery('');
     setSlashPaletteForced(false);
-    if (activeAttachments.length > 0) {
-      activeAttachments.forEach((f) => {
-        if (f.previewUrl) URL.revokeObjectURL(f.previewUrl);
-      });
+    if (attachedFiles.length > 0) {
       setAttachedFiles([]);
     }
     stickMainRef.current = true;
@@ -1621,84 +1750,115 @@ export const Assistant: React.FC = () => {
                 handleSendPrompt();
               }}
               onDragOver={(e) => {
-                if (!selectedModel.supportsVision) return;
                 e.preventDefault();
                 setIsDraggingFile(true);
               }}
               onDragLeave={(e) => {
-                if (!selectedModel.supportsVision) return;
                 e.preventDefault();
                 setIsDraggingFile(false);
               }}
               onDrop={(e) => {
-                if (!selectedModel.supportsVision) return;
                 e.preventDefault();
                 setIsDraggingFile(false);
                 handleFilesSelected(e.dataTransfer.files);
               }}
               className={`relative flex flex-col rounded-xl border-2 transition-all shadow-xs ${
-                isDraggingFile && selectedModel.supportsVision
+                isDraggingFile
                   ? 'border-dashed border-[#2563EB] bg-blue-50/70 dark:bg-blue-950/30'
                   : isDark 
                   ? 'bg-slate-800 border-slate-700 text-white focus-within:border-[#2563EB]' 
                   : 'bg-white border-slate-300 text-[#0F172A] focus-within:border-[#2563EB] focus-within:ring-2 focus-within:ring-[#2563EB]/20'
               }`}
             >
-              {/* Hidden file input cho model hỗ trợ Vision (Qwen3.5:4B) */}
+              {/* Hidden file input hỗ trợ trích xuất văn bản .pdf, .docx, .txt, .md, .csv, .json, .log */}
               <input
                 ref={fileInputRef}
                 type="file"
                 multiple
-                accept="image/*,.pdf,.doc,.docx,.txt,.md,.csv,.json"
+                accept=".pdf,.docx,.txt,.md,.csv,.json,.log"
                 className="hidden"
                 onChange={(e) => handleFilesSelected(e.target.files)}
               />
 
-              {isDraggingFile && selectedModel.supportsVision && (
+              {isDraggingFile && (
                 <div className="pointer-events-none flex items-center justify-center gap-2 px-3.5 pt-2.5 text-xs font-semibold text-[#2563EB]">
                   <Upload className="size-4" />
-                  <span>Thả tệp hoặc hình ảnh vào đây để đính kèm cho Qwen3.5 4B</span>
+                  <span>Thả tệp .pdf, .docx hoặc .txt vào đây để trích xuất nội dung</span>
                 </div>
               )}
 
-              {selectedModel.supportsVision && attachedFiles.length > 0 && (
-                <div className={`flex flex-wrap gap-2 px-3.5 pt-2.5 pb-1 border-b ${
+              {attachedFiles.length > 0 && (
+                <div className={`flex flex-wrap gap-2 px-3.5 pt-2.5 pb-1.5 border-b ${
                   isDark ? 'border-slate-700/60' : 'border-slate-100'
                 }`}>
-                  {attachedFiles.map((file) => (
-                    <div
-                      key={file.id}
-                      className={`group/file flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs ${
-                        isDark
-                          ? 'border-slate-700 bg-slate-900 text-slate-200'
-                          : 'border-slate-200 bg-slate-50 text-slate-700'
-                      }`}
-                    >
-                      {file.previewUrl ? (
-                        <img
-                          src={file.previewUrl}
-                          alt={file.name}
-                          className="size-7 rounded object-cover border border-slate-300 dark:border-slate-700 shrink-0"
-                        />
-                      ) : (
-                        <div className="flex size-7 items-center justify-center rounded bg-[#2563EB]/10 text-[#2563EB] shrink-0">
-                          <FileText className="size-4" />
-                        </div>
-                      )}
-                      <div className="min-w-0 max-w-[160px]">
-                        <p className="truncate font-medium leading-tight">{file.name}</p>
-                        <p className="text-[10px] text-slate-400">{formatFileSize(file.size)}</p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveAttachedFile(file.id)}
-                        title="Gỡ tệp này"
-                        className="ml-0.5 rounded p-0.5 text-slate-400 hover:bg-slate-200 hover:text-red-500 dark:hover:bg-slate-800 cursor-pointer"
+                  {attachedFiles.map((file) => {
+                    const chipTone =
+                      file.status === 'error'
+                        ? isDark
+                          ? 'border-red-800/80 bg-red-950/40 text-red-200'
+                          : 'border-red-200 bg-red-50 text-red-800'
+                        : file.status === 'warning'
+                        ? isDark
+                          ? 'border-amber-700/80 bg-amber-950/40 text-amber-200'
+                          : 'border-amber-200 bg-amber-50 text-amber-900'
+                        : isDark
+                        ? 'border-slate-700 bg-slate-900 text-slate-200'
+                        : 'border-slate-200 bg-slate-50 text-slate-700';
+
+                    return (
+                      <div
+                        key={file.id}
+                        title={file.message || file.name}
+                        className={`group/file flex items-start gap-2 rounded-lg border px-2.5 py-1.5 text-xs max-w-[300px] ${chipTone}`}
                       >
-                        <X className="size-3.5" />
-                      </button>
-                    </div>
-                  ))}
+                        <div className={`mt-0.5 flex size-6 items-center justify-center rounded shrink-0 ${
+                          file.status === 'error'
+                            ? 'bg-red-500/15 text-red-500'
+                            : file.status === 'warning'
+                            ? 'bg-amber-500/15 text-amber-500'
+                            : 'bg-[#2563EB]/10 text-[#2563EB]'
+                        }`}>
+                          {file.status === 'loading' ? (
+                            <Loader2 className="size-3.5 animate-spin" />
+                          ) : file.status === 'warning' ? (
+                            <AlertTriangle className="size-3.5" />
+                          ) : file.status === 'error' ? (
+                            <AlertCircle className="size-3.5" />
+                          ) : (
+                            <FileText className="size-3.5" />
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate font-medium leading-tight">{file.name}</p>
+                          <p className={`text-[10px] leading-snug ${
+                            file.status === 'error'
+                              ? 'text-red-500 dark:text-red-300'
+                              : file.status === 'warning'
+                              ? 'text-amber-700 dark:text-amber-300'
+                              : 'text-slate-400'
+                          }`}>
+                            {file.status === 'loading' && (file.message || 'Đang trích xuất nội dung...')}
+                            {file.status === 'ready' && (
+                              <>
+                                {formatFileSize(file.size)}
+                                {typeof file.charCount === 'number' && ` · ${file.charCount.toLocaleString('vi-VN')} ký tự`}
+                                {file.truncated && ' (đã cắt)'}
+                              </>
+                            )}
+                            {(file.status === 'warning' || file.status === 'error') && (file.message || 'Không đọc được tệp.')}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveAttachedFile(file.id)}
+                          title="Gỡ tệp này"
+                          className="ml-0.5 rounded p-0.5 text-slate-400 hover:bg-slate-200 hover:text-red-500 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+                        >
+                          <X className="size-3.5" />
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
 
@@ -1793,29 +1953,27 @@ export const Assistant: React.FC = () => {
                     </button>
                   )}
 
-                  {/* Upload File Button — Chỉ hiển thị khi chọn model hỗ trợ Vision (Qwen3.5:4B) */}
-                  {selectedModel.supportsVision && (
-                    <button
-                      type="button"
-                      onClick={() => fileInputRef.current?.click()}
-                      title="Tải lên hình ảnh hoặc tài liệu cho Qwen3.5 4B Vision"
-                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-all cursor-pointer ${
-                        attachedFiles.length > 0
-                          ? 'border-[#2563EB] bg-[#2563EB]/15 text-[#2563EB] shadow-xs'
-                          : isDark
-                          ? 'border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-600'
-                          : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-slate-300'
-                      }`}
-                    >
-                      <Paperclip className="size-3.5" />
-                      <span>Upload file</span>
-                      {attachedFiles.length > 0 && (
-                        <span className="rounded-full bg-[#2563EB] px-1.5 py-0.2 text-[10px] font-bold text-white">
-                          {attachedFiles.length}
-                        </span>
-                      )}
-                    </button>
-                  )}
+                  {/* Upload File Button — Trích xuất văn bản .pdf, .docx, .txt, .md, .csv, .json, .log */}
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    title="Đính kèm tệp .pdf, .docx, .txt, .md, .csv, .json (không hỗ trợ PDF scan/ảnh)"
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-all cursor-pointer ${
+                      attachedFiles.length > 0
+                        ? 'border-[#2563EB] bg-[#2563EB]/15 text-[#2563EB] shadow-xs'
+                        : isDark
+                        ? 'border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-600'
+                        : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-slate-300'
+                    }`}
+                  >
+                    <Paperclip className="size-3.5" />
+                    <span>Đính kèm tệp</span>
+                    {attachedFiles.length > 0 && (
+                      <span className="rounded-full bg-[#2563EB] px-1.5 py-0.2 text-[10px] font-bold text-white">
+                        {attachedFiles.length}
+                      </span>
+                    )}
+                  </button>
 
                   {/* Slash Command Trigger */}
                   <button
@@ -1857,7 +2015,7 @@ export const Assistant: React.FC = () => {
                       type="submit"
                       variant="accent"
                       size="sm"
-                      disabled={!inputQuery.trim() && !(selectedModel.supportsVision && attachedFiles.length > 0)}
+                      disabled={hasLoadingAttachments || (!inputQuery.trim() && readyAttachments.length === 0)}
                       className="gap-1.5 text-xs uppercase"
                     >
                       <span>Gửi</span>
@@ -1870,7 +2028,7 @@ export const Assistant: React.FC = () => {
             <p className="mt-2 text-center text-xs text-slate-400">
               LƯU HÀNH AI Trợ lý Pháp lý · Model: <span className="font-medium text-slate-500">{selectedModel.shortLabel}</span>
               {selectedModel.supportsNativeThinking && thinkingEnabled ? ' · Thinking ON' : ''}
-              {selectedModel.supportsVision ? ' · Vision Upload' : ''} · Gõ <code className="font-mono">/</code> để gọi tra cứu văn bản & web
+              {' · Đọc PDF/DOCX/TXT'} · Gõ <code className="font-mono">/</code> để gọi tra cứu văn bản & web
             </p>
           </div>
         </div>
@@ -1991,7 +2149,8 @@ export const Assistant: React.FC = () => {
                   </div>
 
                   {/* BELOW-CARD MUTED METADATA FOR SUB-THREAD */}
-                  {subMsg.sender === 'assistant' && (subMsg.thinkingContent || (subMsg.toolCalls && subMsg.toolCalls.length > 0)) && (
+                  {subMsg.sender === 'assistant' &&
+                    (subMsg.thinkingContent || (subMsg.toolCalls && subMsg.toolCalls.length > 0) || (subMsg.modelUsed && !subMsg.isStreaming)) && (
                     <div className={`mt-1.5 max-w-[90%] px-1 space-y-1.5 text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
                       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
                         {subMsg.thinkingContent && (
@@ -2021,6 +2180,13 @@ export const Assistant: React.FC = () => {
                             )}
                           </div>
                         ))}
+
+                        {subMsg.modelUsed && !subMsg.isStreaming && (
+                          <span className={`inline-flex items-center gap-1 text-[11px] font-mono ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>
+                            <Cpu className="size-3" />
+                            <span>{subMsg.modelUsed}</span>
+                          </span>
+                        )}
                       </div>
 
                       {subMsg.thinkingContent && isThinkingOpen(subMsg) && (
@@ -2069,48 +2235,72 @@ export const Assistant: React.FC = () => {
                 e.preventDefault();
                 handleSendBranchPrompt();
               }}
-              className={`flex items-center rounded-xl border p-1.5 transition-all shadow-xs ${
+              className={`flex flex-col gap-1.5 rounded-xl border p-2 transition-all shadow-xs ${
                 isDark 
                   ? 'bg-slate-800 border-slate-700 text-white focus-within:border-[#2563EB]' 
                   : 'bg-white border-slate-300 text-[#0F172A] focus-within:border-[#2563EB]'
               }`}
             >
-              <textarea
+              <Autosize_textarea
                 value={branchInput}
                 onChange={(e) => setBranchInput(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
+                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                     e.preventDefault();
                     handleSendBranchPrompt();
                   }
                 }}
-                placeholder="Hỏi sâu thêm về nội dung này... (Enter để gửi)"
-                rows={1}
-                className="flex-1 resize-none bg-transparent px-2.5 py-1.5 text-sm placeholder-slate-400 focus:outline-none max-h-24"
+                maxHeight={isBranchInputExpanded ? 360 : 140}
+                placeholder="Hỏi sâu thêm về nội dung này... (Enter để gửi, Shift+Enter xuống dòng)"
+                aria-label="Nhập câu hỏi trong nhánh thảo luận"
+                className="px-1.5 py-1 text-sm leading-relaxed"
               />
 
-              {isBranchGenerating ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={handleStopBranchGeneration}
-                  className="text-red-600 border-red-200 hover:bg-red-50 text-xs h-7 px-2"
-                >
-                  <Square className="size-3 fill-red-600" />
-                  <span>Dừng</span>
-                </Button>
-              ) : (
-                <Button
-                  type="submit"
-                  variant="accent"
-                  size="sm"
-                  disabled={!branchInput.trim()}
-                  className="text-xs h-7 px-2.5 uppercase"
-                >
-                  <Send className="size-3" />
-                </Button>
-              )}
+              <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-slate-700/60">
+                <div className="flex items-center gap-2 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => setIsBranchInputExpanded((v) => !v)}
+                    title={isBranchInputExpanded ? 'Thu gọn ô nhập' : 'Mở rộng ô nhập để xem toàn bộ nội dung'}
+                    className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer shrink-0 ${
+                      isDark ? 'text-slate-400 hover:bg-slate-700 hover:text-slate-200' : 'text-slate-500 hover:bg-slate-100 hover:text-slate-700'
+                    }`}
+                  >
+                    {isBranchInputExpanded ? <Minimize2 className="size-3" /> : <Maximize2 className="size-3" />}
+                    <span>{isBranchInputExpanded ? 'Thu gọn' : 'Mở rộng'}</span>
+                  </button>
+                  <span className={`inline-flex items-center gap-1 text-[11px] truncate ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                    <Cpu className="size-3 shrink-0" />
+                    <span className="truncate">{selectedModel.shortLabel}</span>
+                    {selectedModel.supportsNativeThinking && thinkingEnabled && (
+                      <span className="text-[#2563EB] font-semibold">· Thinking</span>
+                    )}
+                  </span>
+                </div>
+
+                {isBranchGenerating ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={handleStopBranchGeneration}
+                    className="text-red-600 border-red-200 hover:bg-red-50 text-xs h-7 px-2 shrink-0"
+                  >
+                    <Square className="size-3 fill-red-600" />
+                    <span>Dừng</span>
+                  </Button>
+                ) : (
+                  <Button
+                    type="submit"
+                    variant="accent"
+                    size="sm"
+                    disabled={!branchInput.trim()}
+                    className="text-xs h-7 px-2.5 uppercase shrink-0"
+                  >
+                    <Send className="size-3" />
+                  </Button>
+                )}
+              </div>
             </form>
           </div>
         </aside>

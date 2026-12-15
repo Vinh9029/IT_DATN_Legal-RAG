@@ -45,6 +45,9 @@ backend/data/evol_instruct/output/
 logs/
 *.log
 
+# no commit website images
+/docs/website/
+
 # --- IDE & Editor ---
 .vscode/
 .idea/

@@ -703,3 +703,51 @@ export async function streamQuickChat(
     }
   }
 }
+
+export interface ExtractTextResult {
+  filename: string;
+  file_type: string;
+  text: string;
+  char_count: number;
+  truncated: boolean;
+  is_scanned_pdf: boolean;
+  warning?: string | null;
+}
+
+function readFileAsBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const commaIdx = result.indexOf(',');
+      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+    };
+    reader.onerror = () => reject(new Error('Không thể đọc dữ liệu tệp trên trình duyệt.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+export async function extractDocumentText(file: File): Promise<ExtractTextResult> {
+  const content_base64 = await readFileAsBase64(file);
+  const res = await fetch(`${RAG_BACKEND_URL}/api/extract-text`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      filename: file.name,
+      content_base64,
+    }),
+  });
+
+  if (!res.ok) {
+    let detail = `Không thể trích xuất văn bản (HTTP ${res.status}).`;
+    try {
+      const data = await res.json();
+      if (data?.detail) detail = String(data.detail);
+    } catch {
+      // ignore non-JSON error body
+    }
+    throw new Error(detail);
+  }
+
+  return (await res.json()) as ExtractTextResult;
+}
