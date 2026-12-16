@@ -322,6 +322,8 @@ def query_legal_documents_stream(request: QueryRequest):
                     generator=generator,
                     reranker=_reranker,
                     session_id=request.session_id,
+                    llm_provider=ev.get("provider"),
+                    llm_model=ev.get("model"),
                 )
                 if citation_stage:
                     answer = citation_stage["final_answer"]
@@ -377,6 +379,8 @@ async def query_legal_documents(request: QueryRequest):
         generator=generator,
         reranker=_reranker,
         session_id=request.session_id,
+        llm_provider=gen_result.get("provider"),
+        llm_model=gen_result.get("model"),
     )
     llm_answer_original = None
     if citation_stage:

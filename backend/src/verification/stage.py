@@ -77,7 +77,9 @@ def _sync_history(generator: Any, original: str, final: str,
 
 def run_citation_stage(query: str, answer: Optional[str], chunks: Sequence[dict],
                        generator: Any = None, reranker: Any = None,
-                       session_id: Optional[str] = None) -> Optional[dict]:
+                       session_id: Optional[str] = None,
+                       llm_provider: Optional[str] = None,
+                       llm_model: Optional[str] = None) -> Optional[dict]:
     """
     Trả về dict:
         {"final_answer", "original_answer" (None nếu không sửa), "report": {...}}
@@ -95,7 +97,10 @@ def run_citation_stage(query: str, answer: Optional[str], chunks: Sequence[dict]
         final, original, repair = answer, None, None
         if _flag("CITATION_REPAIR") and report.n_invalid > 0 and generator is not None:
             from src.verification.repair import repair_answer
-            final, report, outcome = repair_answer(verifier, generator, query, answer, chunks, report)
+            final, report, outcome = repair_answer(
+                verifier, generator, query, answer, chunks, report,
+                llm_provider=llm_provider, llm_model=llm_model,
+            )
             repair = outcome.__dict__
             if outcome.accepted:
                 original = answer

@@ -14,7 +14,13 @@ from typing import Any, Optional, Sequence
 
 from loguru import logger
 
-from src.retrieval.generator import CONTEXT_TEMPLATE, SYSTEM_PROMPT, find_loop_cut
+from src.retrieval.generator import (
+    CONTEXT_TEMPLATE_EN,
+    CONTEXT_TEMPLATE_VI,
+    SYSTEM_PROMPT,
+    detect_query_language,
+    find_loop_cut,
+)
 from src.verification.verifier import REASON_TEXT, CitationResult, VerificationReport
 
 FEEDBACK_TEMPLATE = """Hệ thống kiểm chứng phát hiện các trích dẫn sau trong câu trả lời trên KHÔNG hợp lệ:
@@ -67,17 +73,55 @@ def build_feedback(report: VerificationReport, chunks: Sequence[dict]) -> str:
                                     sources="\n".join(sources) or "(không có)")
 
 
+def _resolve_provider_model(generator: Any, llm_provider: Optional[str],
+                            llm_model: Optional[str]) -> tuple[str, Optional[str]]:
+    if hasattr(generator, "_resolve_backend"):
+        return generator._resolve_backend(llm_provider, llm_model)
+    provider = (llm_provider or getattr(generator, "_backend", "lmstudio")).strip().lower()
+    return provider, llm_model or getattr(generator, "model", None)
+
+
 def _call_llm(generator: Any, query: str, chunks: Sequence[dict], answer: str,
-              feedback: str) -> Optional[str]:
+              feedback: str, llm_provider: Optional[str] = None,
+              llm_model: Optional[str] = None) -> Optional[str]:
     from src.retrieval.generator import MAX_CONTEXT_CHUNKS
     chunks = list(chunks)[:MAX_CONTEXT_CHUNKS]
-    user_content = CONTEXT_TEMPLATE.format(chunks=generator._build_context(chunks), query=query)
+    template = CONTEXT_TEMPLATE_EN if detect_query_language(query) == "en" else CONTEXT_TEMPLATE_VI
+    user_content = template.format(chunks=generator._build_context(chunks), query=query)
 
-    if getattr(generator, "_backend", "lmstudio") == "gemini":
+    provider, target_model = _resolve_provider_model(generator, llm_provider, llm_model)
+    if provider == "gemini":
         prompt = f"{user_content}\n\n[CÂU TRẢ LỜI TRƯỚC]\n{answer}\n\n[YÊU CẦU SỬA]\n{feedback}"
         resp = generator._gemini_client.models.generate_content(
-            model=generator._gemini_model_name, contents=prompt, config=generator._gemini_config)
+            model=target_model or generator._gemini_model_name,
+            contents=prompt,
+            config=generator._gemini_config,
+        )
         text = (resp.text or "").strip() if resp else ""
+    elif provider == "ollama":
+        import ollama as ollama_sdk
+        messages = [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": user_content},
+            {"role": "assistant", "content": answer},
+            {"role": "user", "content": feedback},
+        ]
+        model = (target_model or getattr(generator, "_ollama_model", None) or "qwen3:4b").strip()
+        options = {
+            "temperature": max(getattr(generator, "temperature", 0.25), 0.25),
+            "top_p": 0.9,
+            "repeat_penalty": 1.1,
+            "num_predict": getattr(generator, "max_tokens", 2048),
+            "num_ctx": getattr(generator, "_ollama_num_ctx", 32768),
+        }
+        client = ollama_sdk.Client(host=generator._ollama_host)
+        try:
+            resp = client.chat(model=model, messages=messages, stream=False, think=False, options=options)
+        except TypeError:
+            resp = client.chat(model=model, messages=messages, stream=False, options=options)
+        msg = resp.get("message") if isinstance(resp, dict) else getattr(resp, "message", None)
+        content = msg.get("content") if isinstance(msg, dict) else getattr(msg, "content", None)
+        text = (content or "").strip()
     else:
         messages = [
             {"role": "system", "content": SYSTEM_PROMPT},
@@ -86,7 +130,7 @@ def _call_llm(generator: Any, query: str, chunks: Sequence[dict], answer: str,
             {"role": "user", "content": feedback},
         ]
         resp = generator.client.chat.completions.create(
-            model=generator.model, messages=messages,
+            model=target_model or generator.model, messages=messages,
             temperature=generator.temperature, max_tokens=generator.max_tokens)
         text = (resp.choices[0].message.content or "").strip() if resp.choices else ""
     if text:
@@ -96,7 +140,9 @@ def _call_llm(generator: Any, query: str, chunks: Sequence[dict], answer: str,
 
 
 def repair_answer(verifier: Any, generator: Any, query: str, answer: str,
-                  chunks: Sequence[dict], report: VerificationReport
+                  chunks: Sequence[dict], report: VerificationReport,
+                  llm_provider: Optional[str] = None,
+                  llm_model: Optional[str] = None,
                   ) -> tuple[str, VerificationReport, RepairOutcome]:
     """
     Trả về (câu trả lời cuối, báo cáo của câu trả lời cuối, kết quả sửa).
@@ -108,7 +154,10 @@ def repair_answer(verifier: Any, generator: Any, query: str, answer: str,
         return answer, report, out
     out.attempted = True
     try:
-        new = _call_llm(generator, query, chunks, answer, build_feedback(report, chunks))
+        new = _call_llm(
+            generator, query, chunks, answer, build_feedback(report, chunks),
+            llm_provider=llm_provider, llm_model=llm_model,
+        )
     except Exception as e:
         out.note = f"llm_error: {type(e).__name__}"
         logger.warning(f"Stage 6 repair: gọi LLM lỗi: {e}")
