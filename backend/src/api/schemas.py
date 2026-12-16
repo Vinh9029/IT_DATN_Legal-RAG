@@ -50,6 +50,7 @@ class CitationCheck(BaseModel):
     chunk_id: Optional[str] = None
     start: int = 0
     end: int = 0
+    superseded_by: Optional[Dict[str, Any]] = None   # đồ thị hiệu lực: văn bản thay thế (CITATION_GRAPH=1)
 
 class CitationRepair(BaseModel):
     attempted: bool = False

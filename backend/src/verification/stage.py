@@ -7,6 +7,8 @@ Thiết kế để KHÔNG BAO GIỜ làm hỏng request: thiếu chỉ mục, th
 Bật/tắt bằng env (không đụng config/settings.py):
     CITATION_VERIFY=1        bật Stage 6 (mặc định 1)
     CITATION_REPAIR=1        cho phép sửa một lần khi có trích dẫn không hợp lệ (mặc định 1)
+    CITATION_GRAPH=0         đồ thị hiệu lực: văn bản hết hiệu lực → văn bản thay thế + Điều
+                             tương ứng, dùng khi sửa (mặc định 0; cần bảng legal_edges)
     CITATION_INDEX_PATH=...  mặc định data/rag/indexes/citation_index.sqlite
     CITATION_CE_HIGH / CITATION_CE_LOW / CITATION_QUOTE_HIGH / CITATION_QUOTE_LOW  ngưỡng
 """
@@ -56,10 +58,12 @@ def get_verifier(reranker: Any = None) -> Optional[CitationVerifier]:
             scorer = CrossEncoderScorer.from_reranker(reranker) if reranker is not None else None
             if scorer is None:
                 logger.warning("Stage 6: không có cross-encoder → chỉ kiểm tồn tại + hiệu lực.")
-            _verifier = CitationVerifier(index, scorer=scorer)
+            use_graph = _flag("CITATION_GRAPH", "0") and index.has_edges()
+            _verifier = CitationVerifier(index, scorer=scorer, use_graph=use_graph)
             info = index.build_info()
             logger.info(f"Stage 6 sẵn sàng | index built_at={info.get('built_at')} | "
-                        f"articles={info.get('articles')} | scorer={'on' if scorer else 'off'}")
+                        f"articles={info.get('articles')} | scorer={'on' if scorer else 'off'} | "
+                        f"graph={'on' if use_graph else 'off'}")
         except Exception as e:
             _init_failed = True
             logger.warning(f"Stage 6 tắt: không khởi tạo được verifier ({e})")
@@ -95,7 +99,8 @@ def run_citation_stage(query: str, answer: Optional[str], chunks: Sequence[dict]
         final, original, repair = answer, None, None
         if _flag("CITATION_REPAIR") and report.n_invalid > 0 and generator is not None:
             from src.verification.repair import repair_answer
-            final, report, outcome = repair_answer(verifier, generator, query, answer, chunks, report)
+            final, report, outcome = repair_answer(verifier, generator, query, answer, chunks, report,
+                                                   use_graph=getattr(verifier, "use_graph", False))
             repair = outcome.__dict__
             if outcome.accepted:
                 original = answer
@@ -103,6 +108,13 @@ def run_citation_stage(query: str, answer: Optional[str], chunks: Sequence[dict]
         payload = report.to_dict()
         for c in payload["citations"]:
             c["reason_texts"] = [REASON_TEXT.get(r, r) for r in c["reasons"]]
+            sup = c.get("superseded_by")
+            if sup:
+                c["reason_texts"].append(
+                    "Văn bản đã bị bãi bỏ, không có văn bản thay thế" if sup.get("repealed_only")
+                    else "Đã được thay thế bởi " + "; ".join(
+                        x.get("title") or x.get("so_hieu", "")
+                        for x in [sup] + list(sup.get("alternatives") or [])))
         payload["repair"] = repair
         payload["elapsed_ms"] = int((time.time() - t0) * 1000)
         logger.info(

@@ -175,6 +175,9 @@ class CitationResult:
     substantive: bool = True                 # False: dòng liệt kê nguồn, không kiểm nội dung
     start: int = 0
     end: int = 0
+    # Đồ thị hiệu lực (chỉ khi bật use_graph, chỉ với văn bản hết hiệu lực). KHÔNG đổi status:
+    # {"doc_id","so_hieu","loai","title","kind","hops"[, "alternatives": [...]]} hoặc {"repealed_only": True}
+    superseded_by: Optional[dict] = None
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -232,8 +235,10 @@ def _dieu_int(dieu: str) -> Optional[int]:
 
 class CitationVerifier:
     def __init__(self, index: CitationIndex, scorer: Optional[ScoreFn] = None,
-                 thresholds: Optional[Thresholds] = None):
+                 thresholds: Optional[Thresholds] = None, use_graph: bool = False):
         self.index = index
+        self.use_graph = use_graph
+        self._successor_cache: dict[str, Optional[dict]] = {}
         self.scorer = scorer
         self.th = thresholds or Thresholds()
         self.extractor = CitationExtractor(index.alias_names())
@@ -247,6 +252,25 @@ class CitationVerifier:
             nums = [n for n in (_dieu_int(r[0]) for r in rows) if n is not None]
             self._max_dieu_cache[doc_id] = max(nums) if nums else None
         return self._max_dieu_cache[doc_id]
+
+    def _successor(self, doc: DocRecord) -> Optional[dict]:
+        if doc.doc_id not in self._successor_cache:
+            from src.verification.legal_graph import find_successors
+            try:
+                succs, repealed = find_successors(self.index, doc.doc_id, doc.loai)
+            except Exception as e:                 # đồ thị lỗi không được làm hỏng kiểm chứng
+                logger.warning(f"Tra văn bản thay thế lỗi ({doc.doc_id}): {e}")
+                succs, repealed = [], False
+            info = [{"doc_id": x.doc_id, "so_hieu": x.so_hieu, "loai": x.loai, "title": x.title,
+                     "kind": x.kind, "hops": x.hops} for x in succs]
+            if info:
+                sup = dict(info[0])
+                if len(info) > 1:                  # luật bị tách: repair chọn theo nội dung
+                    sup["alternatives"] = info[1:]
+            else:
+                sup = {"repealed_only": True} if repealed else None
+            self._successor_cache[doc.doc_id] = sup
+        return self._successor_cache[doc.doc_id]
 
     def _docs_for_mention(self, m: DocMention) -> list[DocRecord]:
         if m.kind == "so_hieu":
@@ -370,6 +394,8 @@ class CitationVerifier:
             # (2) hiệu lực
             if r.effect == "expired":
                 r.reasons.append("expired")
+                if self.use_graph:
+                    r.superseded_by = self._successor(doc)
             elif r.effect in ("partial", "not_yet"):
                 r.reasons.append(r.effect)
             elif r.effect == "unknown":

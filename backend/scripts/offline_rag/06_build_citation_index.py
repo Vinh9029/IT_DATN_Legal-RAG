@@ -160,6 +160,15 @@ def main():
     n_docs = load_documents(conn)
     stats = load_articles(conn, args.chunks)
     conn.executescript(INDEXES)
+    # Đồ thị hiệu lực (legal_edges) — thiếu thì verifier vẫn chạy, chỉ mất gợi ý thay thế
+    try:
+        from datasets import load_dataset
+        from src.verification.legal_graph import write_edges
+        rel = load_dataset(HF_DATASET_NAME, "relationships")
+        rel = rel[list(rel.keys())[0]]
+        stats.update(write_edges(conn, zip(rel["doc_id"], rel["other_doc_id"], rel["relationship"])))
+    except Exception as e:
+        logger.warning(f"Bỏ qua legal_edges ({e}); chạy 07_build_legal_edges.py sau")
 
     st = args.chunks.stat()
     info = {
