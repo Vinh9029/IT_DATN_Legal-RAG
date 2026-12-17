@@ -37,6 +37,7 @@ from config.settings import (
     LLM_MODEL_NAME,
     OLLAMA_HOST,
     OLLAMA_MODEL_NAME,
+    OLLAMA_NUM_CTX,
 )
 from src.retrieval.generator import split_thinking_tags
 
@@ -241,8 +242,10 @@ def _form_context(req: AssistRequest) -> str:
         lines += [
             "",
             "CHẾ ĐỘ TỰ SOẠN THẢO TỪ PHÔI TRẮNG (CUSTOM DOCUMENT):",
-            "- Văn bản đã có sẵn Quốc hiệu – Tiêu ngữ và nơi/ngày lập.",
+            "- Văn bản đã có sẵn Quốc hiệu – Tiêu ngữ, nơi/ngày lập và tiền tố 'Kính gửi: '.",
+            "- Ở ô `kinh_gui`: CHỈ ghi tên cơ quan, tổ chức hoặc cá nhân nhận (KHÔNG lặp lại chữ 'Kính gửi:'); nếu có nhiều cơ quan nhận thì mỗi cơ quan xuống 1 dòng (ngăn cách bằng `\\n`).",
             "- Hãy chủ động đặt tên văn bản chuẩn ở ô `ten_van_ban` (IN HOA) và thiết kế bố cục mạch lạc ở `phan_mo_dau`, `noi_dung_chinh`, `de_nghi_ket_luan` theo đúng loại văn bản người dùng yêu cầu.",
+            "- Trình bày các đoạn văn rõ ràng, tách đoạn bằng xuống dòng, KHÔNG dùng ký tự Markdown (**, ##, *) trong nội dung đơn.",
             "- Có thể soạn đầy đủ các Điều/Khoản/Mục nội dung mẫu chuyên nghiệp; riêng thông tin cá nhân cụ thể (họ tên, số CCCD, địa chỉ, số tiền chưa được cung cấp) thì để trống bằng dấu [...] để người dùng tự điền sau, KHÔNG bịa số liệu cá nhân.",
         ]
     if req.focus_field:
@@ -254,6 +257,11 @@ def _form_context(req: AssistRequest) -> str:
 
 def _build_messages(req: AssistRequest) -> List[Dict[str, str]]:
     messages = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "system", "content": _form_context(req)}]
+    if req.thinking:
+        messages.append({
+            "role": "system",
+            "content": "Chế độ Thinking đang bật: hãy suy luận thật ngắn gọn (tối đa 5–8 câu) rồi xuất đầy đủ JSON kết quả.",
+        })
     for turn in req.history[-HISTORY_TURNS:]:
         messages.append({"role": turn.role, "content": _short(turn.content, TURN_CHARS)})
     messages.append({"role": "user", "content": req.message})
@@ -512,7 +520,7 @@ def _complete_gemini(
     config_kwargs: Dict[str, Any] = {
         "system_instruction": "\n\n".join(sys_parts),
         "temperature": temperature,
-        "max_output_tokens": max(max_tokens, 2500),
+        "max_output_tokens": max(max_tokens, 6144) if thinking else max(max_tokens, 2500),
         "response_mime_type": "application/json",
     }
     if not thinking and hasattr(genai_types, "ThinkingConfig"):
@@ -588,7 +596,7 @@ def _complete_lmstudio(
         model=model,
         messages=req_messages,
         temperature=temperature,
-        max_tokens=max(max_tokens, 3072) if thinking else max_tokens,
+        max_tokens=max(max_tokens, 6144) if thinking else max_tokens,
     )
     try:
         completion = client.chat.completions.create(**base, response_format=RESPONSE_SCHEMA)
@@ -617,53 +625,67 @@ def _complete_ollama(
         raise HTTPException(status_code=503, detail="Thư viện ollama chưa được cài đặt ở backend.")
 
     client = ollama_sdk.Client(host=OLLAMA_HOST, timeout=DRAFTING_TIMEOUT)
-    options = {
-        "temperature": max(temperature, 0.5) if thinking else temperature,
-        "top_p": 0.95 if thinking else 0.9,
-        "repeat_penalty": 1.1,
-        "num_predict": max(max_tokens, 4096) if thinking else max_tokens,
-    }
     schema = RESPONSE_SCHEMA["json_schema"]["schema"]
 
-    def _call(use_format: bool):
-        kwargs = dict(model=model, messages=messages, options=options, stream=on_thinking_delta is not None)
-        if use_format:
-            kwargs["format"] = schema
+    def _run_ollama_once(use_thinking: bool) -> tuple[str, str]:
+        options = {
+            "temperature": max(temperature, 0.5) if use_thinking else temperature,
+            "top_p": 0.95 if use_thinking else 0.9,
+            "repeat_penalty": 1.1,
+            "num_predict": max(max_tokens, 8192) if use_thinking else max(max_tokens, 2500),
+            "num_ctx": OLLAMA_NUM_CTX,
+        }
+
+        def _call(use_format: bool):
+            kwargs = dict(model=model, messages=messages, options=options, stream=on_thinking_delta is not None)
+            if use_format:
+                kwargs["format"] = schema
+            try:
+                return client.chat(**kwargs, think=use_thinking)
+            except TypeError:
+                return client.chat(**kwargs)
+
         try:
-            return client.chat(**kwargs, think=thinking)
-        except TypeError:
-            return client.chat(**kwargs)
+            resp = _call(use_format=True)
+        except Exception as e:
+            logger.warning(f"Drafting (Ollama): format schema bị từ chối ({e}); thử lại không format")
+            resp = _call(use_format=False)
 
-    try:
-        resp = _call(use_format=True)
-    except Exception as e:
-        logger.warning(f"Drafting (Ollama): format schema bị từ chối ({e}); thử lại không format")
-        resp = _call(use_format=False)
+        if on_thinking_delta is not None:
+            thinking_parts: List[str] = []
+            content_parts: List[str] = []
+            for event in resp:
+                msg = getattr(event, "message", None) or (event.get("message") if isinstance(event, dict) else None)
+                if not msg:
+                    continue
+                t_piece = getattr(msg, "thinking", None) if not isinstance(msg, dict) else msg.get("thinking")
+                if t_piece:
+                    thinking_parts.append(t_piece)
+                    if use_thinking:
+                        on_thinking_delta(t_piece)
+                c_piece = getattr(msg, "content", None) if not isinstance(msg, dict) else msg.get("content")
+                if c_piece:
+                    content_parts.append(c_piece)
+            return "".join(content_parts).strip(), "".join(thinking_parts).strip()
 
-    if on_thinking_delta is not None:
-        thinking_parts: List[str] = []
-        content_parts: List[str] = []
-        for event in resp:
-            msg = getattr(event, "message", None) or (event.get("message") if isinstance(event, dict) else None)
-            if not msg:
-                continue
-            t_piece = getattr(msg, "thinking", None) if not isinstance(msg, dict) else msg.get("thinking")
-            if t_piece:
-                thinking_parts.append(t_piece)
-                if thinking:
-                    on_thinking_delta(t_piece)
-            c_piece = getattr(msg, "content", None) if not isinstance(msg, dict) else msg.get("content")
-            if c_piece:
-                content_parts.append(c_piece)
-        raw_content = "".join(content_parts).strip()
-        native_think = "".join(thinking_parts).strip()
-    else:
         msg = getattr(resp, "message", None)
-        raw_content = (getattr(msg, "content", None) or "").strip() if msg else ""
-        native_think = (getattr(msg, "thinking", None) or "").strip() if msg else ""
+        return (
+            (getattr(msg, "content", None) or "").strip() if msg else "",
+            (getattr(msg, "thinking", None) or "").strip() if msg else "",
+        )
 
+    raw_content, native_think = _run_ollama_once(thinking)
     inline_think, content = split_thinking_tags(raw_content)
     combined_think = native_think or inline_think or None
+
+    # Nếu Thinking mode dùng hết token mà chưa xuất JSON/nội dung → fallback chạy lại không Thinking
+    if thinking and not content:
+        logger.warning(f"Drafting (Ollama/{model}): Thinking dùng hết token (content rỗng); tự động thử lại với think=False")
+        raw_content2, _ = _run_ollama_once(False)
+        _, content2 = split_thinking_tags(raw_content2)
+        if content2:
+            content = content2
+
     try:
         return _parse_json(content), content, combined_think
     except (ValueError, json.JSONDecodeError):

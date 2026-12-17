@@ -15,8 +15,8 @@ export type DocBlock =
   | { kind: 'form-code'; lines: string[] }
   | { kind: 'motto' }
   | { kind: 'title'; text: string; sub?: DocRun[] }
-  /** indent = thụt dòng đầu; inset = thụt cả đoạn (nội dung của ô khối) */
-  | { kind: 'para'; runs: DocRun[]; align: Align; indent: boolean; gap: boolean; inset?: boolean }
+  /** indent = thụt dòng đầu; inset = thụt cả đoạn (true = 10mm, number = mm tuỳ chỉnh) */
+  | { kind: 'para'; runs: DocRun[]; align: Align; indent: boolean; gap: boolean; inset?: boolean | number }
   /** Các dòng chấm để viết tay (ô khối còn trống) */
   | { kind: 'blank-lines'; count: number; indent: boolean }
   | { kind: 'signatures'; parties: { title: string; caption?: string; name?: string }[] };
@@ -121,9 +121,33 @@ export function resolveDocument(template: DraftTemplate, values: FieldValues): D
               blocks.push({ kind: 'para', runs: [{ text: `${i + 1}. ` }, { text: dots(30) }], align: 'left', indent: false, inset, gap: false });
             }
           }
+        } else if (block.prefix) {
+          const baseInset = block.insetMm ?? 22;
+          const lines = asText(values[field.id]).split('\n').map((s) => s.trim()).filter(Boolean);
+          if (lines.length) {
+            lines.forEach((line, i) =>
+              blocks.push({
+                kind: 'para',
+                runs: i === 0 ? [{ text: `${block.prefix} `, bold: true }, { text: line }] : [{ text: line }],
+                align: 'left',
+                indent: false,
+                inset: i === 0 ? baseInset : baseInset + 19,
+                gap: i === 0,
+              }),
+            );
+          } else {
+            blocks.push({
+              kind: 'para',
+              runs: [{ text: `${block.prefix} `, bold: true }, { text: dots(20) }],
+              align: 'left',
+              indent: false,
+              inset: baseInset,
+              gap: true,
+            });
+          }
         } else {
           const lines = asText(values[field.id]).split('\n').map((s) => s.trim()).filter(Boolean);
-          if (lines.length) lines.forEach((line) => blocks.push({ kind: 'para', runs: [{ text: line }], align: 'justify', indent: false, inset, gap: false }));
+          if (lines.length) lines.forEach((line) => blocks.push({ kind: 'para', runs: [{ text: line }], align: 'justify', indent: inset, inset: false, gap: false }));
           else blocks.push({ kind: 'blank-lines', count: field.blank ?? 2, indent: inset });
         }
         break;

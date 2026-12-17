@@ -1,9 +1,9 @@
 export type LlmProvider = 'lmstudio' | 'ollama' | 'gemini';
 
 export type LlmModelId =
-  | 'qwen25-lmstudio'
-  | 'qwen3-ollama'
-  | 'qwen3-8b-ollama'
+  // | 'qwen25-lmstudio'
+  // | 'qwen3-ollama'
+  // | 'qwen3-8b-ollama'
   | 'qwen35-ollama'
   | 'gemini-3.8-flash'
   | 'gemini-3.8-pro';
@@ -20,32 +20,32 @@ export interface LlmModelOption {
 }
 
 export const LLM_MODEL_OPTIONS: LlmModelOption[] = [
-  {
-    id: 'qwen25-lmstudio',
-    label: 'Qwen 2.5B Instruct (LM Studio)',
-    shortLabel: 'Qwen 2.5B · LM Studio',
-    provider: 'lmstudio',
-    engineTag: 'LM Studio',
-    supportsNativeThinking: false,
-  },
-  {
-    id: 'qwen3-ollama',
-    label: 'Qwen3 4B (Ollama Local)',
-    shortLabel: 'Qwen3 4B · Ollama',
-    provider: 'ollama',
-    model: 'qwen3:4b',
-    engineTag: 'Ollama',
-    supportsNativeThinking: true,
-  },
-  {
-    id: 'qwen3-8b-ollama',
-    label: 'Qwen3 8B (Ollama Local)',
-    shortLabel: 'Qwen3 8B · Ollama',
-    provider: 'ollama',
-    model: 'qwen3:8b',
-    engineTag: 'Ollama',
-    supportsNativeThinking: true,
-  },
+  // {
+  //   id: 'qwen25-lmstudio',
+  //   label: 'Qwen 2.5B Instruct (LM Studio)',
+  //   shortLabel: 'Qwen 2.5B · LM Studio',
+  //   provider: 'lmstudio',
+  //   engineTag: 'LM Studio',
+  //   supportsNativeThinking: false,
+  // },
+  // {
+  //   id: 'qwen3-ollama',
+  //   label: 'Qwen3 4B (Ollama Local)',
+  //   shortLabel: 'Qwen3 4B · Ollama',
+  //   provider: 'ollama',
+  //   model: 'qwen3:4b',
+  //   engineTag: 'Ollama',
+  //   supportsNativeThinking: true,
+  // },
+  // {
+  //   id: 'qwen3-8b-ollama',
+  //   label: 'Qwen3 8B (Ollama Local)',
+  //   shortLabel: 'Qwen3 8B · Ollama',
+  //   provider: 'ollama',
+  //   model: 'qwen3:8b',
+  //   engineTag: 'Ollama',
+  //   supportsNativeThinking: true,
+  // },
   {
     id: 'qwen35-ollama',
     label: 'Qwen3.5 4B (Ollama Vision)',
@@ -58,7 +58,7 @@ export const LLM_MODEL_OPTIONS: LlmModelOption[] = [
   },
 ];
 
-const qwen38bOption = LLM_MODEL_OPTIONS.find((m) => m.id === 'qwen3-8b-ollama')!;
+// const qwen38bOption = LLM_MODEL_OPTIONS.find((m) => m.id === 'qwen3-8b-ollama')!;
 const qwen35Option = LLM_MODEL_OPTIONS.find((m) => m.id === 'qwen35-ollama')!;
 
 export const GEMINI_DRAFTING_MODELS: LlmModelOption[] = [
@@ -81,10 +81,10 @@ export const GEMINI_DRAFTING_MODELS: LlmModelOption[] = [
     supportsNativeThinking: false,
   },
   qwen35Option,
-  qwen38bOption,
+  // qwen38bOption,
 ];
 
-export const DEFAULT_LLM_MODEL_ID: LlmModelOption['id'] = 'qwen25-lmstudio';
+export const DEFAULT_LLM_MODEL_ID: LlmModelOption['id'] = 'qwen35-ollama';
 export const DEFAULT_GEMINI_DRAFTING_MODEL_ID: LlmModelOption['id'] = 'gemini-3.8-flash';
 
 export function getLlmModelOption(

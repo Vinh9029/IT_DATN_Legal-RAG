@@ -1,17 +1,22 @@
 import json
 import pickle
+import threading
 from pathlib import Path
 from rank_bm25 import BM25Okapi
 from underthesea import word_tokenize
 from loguru import logger
 from tqdm import tqdm
 
+_WORD_TOKENIZE_LOCK = threading.Lock()
+
+
 def tokenize_vietnamese(text: str) -> list[str]:
-    """Tokenize tiếng Việt với Underthesea."""
+    """Tokenize tiếng Việt với Underthesea (thread-safe)."""
     if not text:
         return []
-    # Lowercase & tokenize
-    return word_tokenize(text.lower(), format="text").split()
+    # Lowercase & tokenize (underthesea lazy-loads global model without a lock)
+    with _WORD_TOKENIZE_LOCK:
+        return word_tokenize(text.lower(), format="text").split()
 
 def build_bm25_index(chunks_path: Path, output_dir: Path):
     """Đọc chunks.jsonl, xây dựng BM25 index và lưu dưới dạng pickle."""

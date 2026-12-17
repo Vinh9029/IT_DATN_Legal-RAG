@@ -89,16 +89,18 @@ export async function buildDocx(blocks: DocBlock[]): Promise<Blob> {
         }
         break;
 
-      case 'para':
+      case 'para': {
+        const insetMm = typeof b.inset === 'number' ? b.inset : b.inset ? PAGE.indentMm : 0;
         children.push(
           new d.Paragraph({
             alignment: ALIGN[b.align],
-            indent: b.indent || b.inset ? { firstLine: b.indent ? twip(PAGE.indentMm) : undefined, left: b.inset ? twip(PAGE.indentMm) : undefined } : undefined,
+            indent: b.indent || insetMm ? { firstLine: b.indent ? twip(PAGE.indentMm) : undefined, left: insetMm ? twip(insetMm) : undefined } : undefined,
             spacing: { before: b.gap ? PAGE.gapPt * 20 : 0, after: 40, line: lineSpacing },
             children: b.runs.map((r) => run(r)),
           }),
         );
         break;
+      }
 
       case 'blank-lines':
         // Mỗi dòng là một tab chấm kéo tới lề phải — in ra là dòng chấm để viết tay

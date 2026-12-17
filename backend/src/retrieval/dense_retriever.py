@@ -29,7 +29,13 @@ class DenseRetriever:
         logger.info(f"Khởi tạo Dense Retriever (Backend: {self.db_type.upper()})...")
 
         import torch
-        device = "cuda" if torch.cuda.is_available() else "cpu"
+        if torch.cuda.is_available():
+            device = "cuda"
+        elif getattr(torch.backends, "mps", None) and torch.backends.mps.is_available():
+            device = "mps"
+        else:
+            device = "cpu"
+        logger.info(f"DenseRetriever dùng device={device}")
         self.model = SentenceTransformer(model_name, device=device)
 
         if self.db_type == "qdrant":

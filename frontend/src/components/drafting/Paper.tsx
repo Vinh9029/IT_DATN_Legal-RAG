@@ -132,10 +132,29 @@ const Block_view: React.FC<{ block: Block; ctx: Ctx }> = ({ block, ctx }) => {
     case 'field': {
       const field = ctx.fields.get(block.field);
       if (!field) return null;
+      if (block.prefix) {
+        return (
+          <div
+            title={optionalTitle}
+            className={cn('dp-gap flex items-start gap-[0.4em]', omitted && 'dp-optional')}
+            style={{ paddingLeft: `${block.insetMm ?? 22}mm` }}
+          >
+            <span className="shrink-0 font-bold select-none">{block.prefix}</span>
+            <div className="min-w-0 flex-1">
+              {block.note && <Note n={block.note} field={field.id} ctx={ctx} />}
+              <Block_text_field field={field} ctx={ctx} align="left" />
+            </div>
+          </div>
+        );
+      }
       return (
-        <div title={optionalTitle} className={cn(omitted && 'dp-optional')} style={block.indent ? { paddingLeft: '10mm' } : undefined}>
+        <div
+          title={optionalTitle}
+          className={cn('mt-1.5', omitted && 'dp-optional')}
+          style={field.kind === 'list' && block.indent ? { paddingLeft: '10mm' } : undefined}
+        >
           {block.note && <Note n={block.note} field={field.id} ctx={ctx} />}
-          {field.kind === 'list' ? <List_field field={field} ctx={ctx} /> : <Block_text_field field={field} ctx={ctx} />}
+          {field.kind === 'list' ? <List_field field={field} ctx={ctx} /> : <Block_text_field field={field} ctx={ctx} indent={block.indent} />}
         </div>
       );
     }
@@ -243,10 +262,20 @@ const Inline_field: React.FC<{ field: FieldDef; ctx: Ctx; bold?: boolean; placeh
   );
 };
 
-const Block_text_field: React.FC<{ field: FieldDef; ctx: Ctx }> = ({ field, ctx }) => {
+const Block_text_field: React.FC<{ field: FieldDef; ctx: Ctx; indent?: boolean; align?: 'left' | 'justify' }> = ({
+  field,
+  ctx,
+  indent,
+  align = 'justify',
+}) => {
   const raw = asText(ctx.values[field.id]);
+  const alignCls = align === 'left' ? 'text-left' : 'text-justify';
   if (!ctx.editable) {
-    return raw.trim() ? <div className="whitespace-pre-wrap text-justify">{raw}</div> : <div>{dots(30)}</div>;
+    return raw.trim() ? (
+      <div className={cn('whitespace-pre-wrap', alignCls, indent && 'dp-indent')}>{raw}</div>
+    ) : (
+      <div className={cn(indent && 'dp-indent')}>{dots(align === 'left' ? 18 : 30)}</div>
+    );
   }
   return (
     <Editable
@@ -257,7 +286,7 @@ const Block_text_field: React.FC<{ field: FieldDef; ctx: Ctx }> = ({ field, ctx 
       multiline
       placeholder={field.placeholder ?? ''}
       active={ctx.activeField === field.id}
-      className="text-justify"
+      className={cn(alignCls, indent && 'dp-indent')}
       onFocus={() => ctx.onFocusField(field.id)}
     />
   );

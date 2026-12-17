@@ -22,8 +22,9 @@ function blockHtml(b: DocBlock): string {
     case 'title':
       return `<div class="title">${esc(b.text)}</div>${b.sub ? `<div class="title-sub">${b.sub.map(runHtml).join('')}</div>` : ''}`;
     case 'para': {
-      const cls = ['p', b.indent && 'indent', b.inset && 'inset', b.gap && 'gap'].filter(Boolean).join(' ');
-      return `<p class="${cls}" style="text-align:${b.align}">${b.runs.map(runHtml).join('') || '&nbsp;'}</p>`;
+      const cls = ['p', b.indent && 'indent', b.inset === true && 'inset', b.gap && 'gap'].filter(Boolean).join(' ');
+      const pad = typeof b.inset === 'number' ? `;padding-left:${b.inset}mm` : '';
+      return `<p class="${cls}" style="text-align:${b.align}${pad}">${b.runs.map(runHtml).join('') || '&nbsp;'}</p>`;
     }
     case 'blank-lines':
       return `<div class="blank-lines${b.indent ? ' indent' : ''}">${'<div></div>'.repeat(b.count)}</div>`;

@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
-import { ShieldCheck, AlertTriangle, XCircle, HelpCircle, ChevronDown, Wrench } from 'lucide-react';
-import type { CitationCheck, CitationReport } from '@/lib/session-store';
+import { ShieldCheck, AlertTriangle, XCircle, HelpCircle, ChevronDown, ChevronRight, Wrench, Database, Clock, BookOpen } from 'lucide-react';
+import { lawPath, normalizeArticleNumber } from '@/lib/library/library-service';
+import type { CitationCheck, CitationReport, LegalChunk, VerboseRAGInfo } from '@/lib/session-store';
 
 /**
  * Stage 6 — hiển thị kết quả kiểm chứng trích dẫn dưới câu trả lời.
@@ -27,16 +28,18 @@ function citationLabel(c: CitationCheck): string {
 }
 
 interface Props {
-  report: CitationReport;
+  report?: CitationReport;
+  verboseInfo?: VerboseRAGInfo;
   isDark?: boolean;
+  resolveLibraryLaw?: (doc: LegalChunk) => { id: string } | undefined;
 }
 
-export const Citation_report: React.FC<Props> = ({ report, isDark = false }) => {
+export const Citation_report: React.FC<Props> = ({ report, verboseInfo, isDark = false, resolveLibraryLaw }) => {
   const [open, setOpen] = useState(false);
 
   const groups = useMemo(() => {
     const map = new Map<string, { item: CitationCheck; reasons: Set<string>; n: number }>();
-    for (const c of report.citations || []) {
+    for (const c of report?.citations || []) {
       const key = `${c.doc_id || c.text}|${c.dieu}|${c.khoan || ''}`;
       const g = map.get(key);
       if (!g) {
@@ -50,10 +53,12 @@ export const Citation_report: React.FC<Props> = ({ report, isDark = false }) => 
     return [...map.values()].sort((a, b) => STATUS_META[a.item.status].rank - STATUS_META[b.item.status].rank);
   }, [report]);
 
-  if (!report || report.n_citations === 0) return null;
+  const topKDocs = verboseInfo?.topKDocs || [];
+  const hasCitations = !!report && report.n_citations > 0;
+  if (!hasCitations && topKDocs.length === 0) return null;
 
-  const counts = report.counts || {};
-  const repaired = report.repair?.accepted;
+  const counts = report?.counts || {};
+  const repaired = report?.repair?.accepted;
 
   return (
     <div className={`mt-4 rounded-xl border text-sm ${isDark ? 'border-slate-800 bg-slate-950/40' : 'border-slate-200 bg-slate-50/70'}`}>
@@ -72,6 +77,17 @@ export const Citation_report: React.FC<Props> = ({ report, isDark = false }) => 
               </span>
             ) : null
           )}
+          {topKDocs.length > 0 && (
+            <span className={`rounded-md border px-1.5 py-0.5 text-[11px] font-medium ${isDark ? 'border-slate-700 bg-slate-800/80 text-slate-300' : 'border-slate-200 bg-white text-slate-600'}`}>
+              {topKDocs.length} nguồn RAG
+            </span>
+          )}
+          {verboseInfo?.timeTaken !== undefined && (
+            <span className="inline-flex items-center gap-1 text-[11px] font-normal text-slate-400">
+              <Clock className="size-3" />
+              {verboseInfo.timeTaken.toFixed(2)}s
+            </span>
+          )}
         </span>
         <ChevronDown className={`size-4 shrink-0 transition-transform ${open ? 'rotate-180' : ''} ${isDark ? 'text-slate-400' : 'text-slate-500'}`} />
       </button>
@@ -79,40 +95,106 @@ export const Citation_report: React.FC<Props> = ({ report, isDark = false }) => 
       {repaired && (
         <p className={`flex items-center gap-1.5 px-3 pb-2 text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
           <Wrench className="size-3.5" />
-          Câu trả lời đã được tự động viết lại để sửa {report.repair?.invalid_before} trích dẫn không hợp lệ.
+          Câu trả lời đã được tự động viết lại để sửa {report?.repair?.invalid_before} trích dẫn không hợp lệ.
         </p>
       )}
 
       {open && (
-        <ul className={`space-y-1.5 border-t px-3 py-2 ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
-          {groups.map(({ item, reasons, n }) => {
-            const meta = STATUS_META[item.status];
-            const Icon = meta.icon;
-            return (
-              <li key={`${item.doc_id}-${item.dieu}-${item.khoan}-${item.start}`} className="flex items-start gap-2">
-                <span className={`mt-0.5 inline-flex shrink-0 items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-semibold ${meta.cls}`}>
-                  <Icon className="size-3" />
-                  {meta.label}
+        <div className={`space-y-3 border-t px-3 py-2.5 ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
+          {groups.length > 0 && (
+            <ul className="space-y-1.5">
+              {groups.map(({ item, reasons, n }) => {
+                const meta = STATUS_META[item.status];
+                const Icon = meta.icon;
+                return (
+                  <li key={`${item.doc_id}-${item.dieu}-${item.khoan}-${item.start}`} className="flex items-start gap-2">
+                    <span className={`mt-0.5 inline-flex shrink-0 items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-semibold ${meta.cls}`}>
+                      <Icon className="size-3" />
+                      {meta.label}
+                    </span>
+                    <div className="min-w-0">
+                      <p className={`font-medium ${isDark ? 'text-slate-200' : 'text-slate-800'}`}>
+                        {citationLabel(item)}
+                        {n > 1 && <span className="ml-1 text-xs text-slate-400">×{n}</span>}
+                      </p>
+                      {item.title && (
+                        <p className="truncate text-xs text-slate-500" title={item.title}>{item.title}</p>
+                      )}
+                      {reasons.size > 0 && (
+                        <p className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>{[...reasons].join(' · ')}</p>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+
+          {topKDocs.length > 0 && (
+            <div className={`space-y-2 ${groups.length > 0 ? `border-t pt-2.5 ${isDark ? 'border-slate-800' : 'border-slate-200'}` : ''}`}>
+              <div className="flex items-center justify-between text-xs font-semibold text-slate-500 dark:text-slate-400">
+                <span className="flex items-center gap-1.5">
+                  <Database className="size-3.5 text-[#2563EB]" />
+                  Nguồn pháp lý đã đối chiếu ({topKDocs.length})
                 </span>
-                <div className="min-w-0">
-                  <p className={`font-medium ${isDark ? 'text-slate-200' : 'text-slate-800'}`}>
-                    {citationLabel(item)}
-                    {n > 1 && <span className="ml-1 text-xs text-slate-400">×{n}</span>}
-                  </p>
-                  {item.title && (
-                    <p className="truncate text-xs text-slate-500" title={item.title}>{item.title}</p>
-                  )}
-                  {reasons.size > 0 && (
-                    <p className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>{[...reasons].join(' · ')}</p>
-                  )}
-                </div>
-              </li>
-            );
-          })}
-          <li className="pt-1 text-[11px] text-slate-400">
+                {verboseInfo?.stageTimings && (
+                  <span className="font-mono text-[11px] font-normal text-slate-400">
+                    Evol {verboseInfo.stageTimings.queryEvolution?.toFixed(2)}s · RRF {verboseInfo.stageTimings.retrieval?.toFixed(2)}s · Rerank {verboseInfo.stageTimings.rerank?.toFixed(2)}s
+                  </span>
+                )}
+              </div>
+              <div className="max-h-60 space-y-1.5 overflow-y-auto pr-1">
+                {topKDocs.map((doc, docIdx) => {
+                  const law = resolveLibraryLaw?.(doc);
+                  return (
+                    <div
+                      key={doc.chunk_id || docIdx}
+                      className={`rounded-lg border p-2.5 text-xs ${isDark ? 'border-slate-800 bg-slate-900/70' : 'border-slate-200 bg-white'}`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5 font-mono">
+                          <span className="rounded bg-[#2563EB] px-1.5 py-0.5 text-[11px] font-bold text-white">
+                            #{docIdx + 1}
+                          </span>
+                          <span className={`font-semibold ${isDark ? 'text-slate-200' : 'text-slate-800'}`}>
+                            {doc.metadata?.so_hieu || doc.doc_id}
+                          </span>
+                          {doc.dieu && (
+                            <span className={`rounded px-1.5 py-0.5 text-[11px] ${isDark ? 'bg-slate-800 text-slate-300' : 'bg-slate-100 text-slate-600'}`}>
+                              Điều {doc.dieu}
+                            </span>
+                          )}
+                        </div>
+                        <span className="font-mono text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                          {doc.score.toFixed(3)}
+                        </span>
+                      </div>
+                      <p className={`mt-1 line-clamp-2 leading-relaxed ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
+                        {doc.content}
+                      </p>
+                      {law && (
+                        <a
+                          href={lawPath(law.id, normalizeArticleNumber(doc.dieu))}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="group/lib mt-1.5 inline-flex items-center gap-1 font-semibold text-[#2563EB] hover:underline underline-offset-2"
+                        >
+                          <BookOpen className="size-3" />
+                          Đọc toàn văn trong Thư viện
+                          <ChevronRight className="size-3 transition-transform group-hover/lib:translate-x-0.5" />
+                        </a>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          <p className="text-[11px] text-slate-400">
             Đối chiếu với cơ sở dữ liệu văn bản của hệ thống; “không kiểm chứng được” không có nghĩa là trích dẫn sai.
-          </li>
-        </ul>
+          </p>
+        </div>
       )}
     </div>
   );

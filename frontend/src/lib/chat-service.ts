@@ -1,5 +1,5 @@
 import { supabase } from './supabase';
-import type { VerboseRAGInfo, LegalChunk, ToolCallInfo } from './session-store';
+import type { VerboseRAGInfo, LegalChunk, ToolCallInfo, CitationReport } from './session-store';
 import type { LlmProvider } from './llm-options';
 
 export interface StreamAnswerMeta {
@@ -22,11 +22,19 @@ export interface StreamAnswerOptions {
   sessionId?: string;
 }
 
+export interface CitationUpdatePayload {
+  citationReport?: CitationReport;
+  answer?: string;
+  originalAnswer?: string;
+  timeTaken?: number;
+}
+
 export interface StreamCallbacks {
   onChunk: (chunk: string) => void;
   onThinkingChunk?: (thinking: string) => void;
   onToolCalls?: (toolCalls: ToolCallInfo[]) => void;
   onVerboseInfo?: (info: VerboseRAGInfo) => void;
+  onCitationUpdate?: (data: CitationUpdatePayload) => void;
   onComplete: (fullText: string, verboseInfo?: VerboseRAGInfo, meta?: StreamAnswerMeta) => void;
   onError: (error: Error) => void;
 }
@@ -439,6 +447,22 @@ async function tryStreamFromBackend(
             toolCalls: Array.isArray(ev.tool_calls) ? ev.tool_calls : toolCalls,
           },
         );
+      } else if (ev.type === 'citation') {
+        if (typeof ev.time_taken === 'number') {
+          verboseInfo = { ...verboseInfo, timeTaken: ev.time_taken };
+        }
+        if (ev.citation_report) {
+          verboseInfo = { ...verboseInfo, citationReport: ev.citation_report };
+        }
+        const cleanedAnswer = ev.answer
+          ? trimRepeatedBlocks(splitThinkingClient(ev.answer).clean)
+          : undefined;
+        callbacks.onCitationUpdate?.({
+          citationReport: ev.citation_report || undefined,
+          answer: cleanedAnswer,
+          originalAnswer: ev.llm_answer_original || undefined,
+          timeTaken: typeof ev.time_taken === 'number' ? ev.time_taken : undefined,
+        });
       }
     };
 

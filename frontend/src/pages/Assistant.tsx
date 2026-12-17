@@ -81,6 +81,7 @@ import {
   Loader2,
   AlertTriangle,
   AlertCircle,
+  ShieldCheck,
 } from 'lucide-react';
 
 interface AttachedFileItem {
@@ -128,11 +129,10 @@ export const Assistant: React.FC = () => {
   const [isRenaming, setIsRenaming] = useState(false);
   const [newTitleInput, setNewTitleInput] = useState('');
   
-  // Verbose Developer Mode state
+  // Chế độ Kiểm chứng trích dẫn & Chi tiết nguồn RAG
   const [verboseMode, setVerboseMode] = useState<boolean>(() => {
     return localStorage.getItem('rag_verbose_mode') === 'true';
   });
-  const [expandedVerboseMsgId, setExpandedVerboseMsgId] = useState<string | null>(null);
   const [thinkingOpenMap, setThinkingOpenMap] = useState<Record<string, boolean>>({});
 
   // LLM Model & Thinking Mode state
@@ -750,6 +750,7 @@ export const Assistant: React.FC = () => {
       .slice(-14)
       .map(m => ({ role: m.sender as 'user' | 'assistant', content: m.content }));
 
+    const targetThreadId = currentThread.id;
     abortControllerRef.current = new AbortController();
 
     await streamLegalAnswer(
@@ -799,6 +800,32 @@ export const Assistant: React.FC = () => {
             setThreads(getThreads());
           }
           setIsGenerating(false);
+        },
+        onCitationUpdate: (data) => {
+          const latestThread = getThread(targetThreadId);
+          if (!latestThread) return;
+          const updatedMsgs = latestThread.messages.map((m) => {
+            if (m.id !== assistantMsgId) return m;
+            return {
+              ...m,
+              ...(data.answer && data.originalAnswer ? { content: data.answer } : {}),
+              verboseInfo: {
+                ...(m.verboseInfo || { topKDocs: [] }),
+                ...(data.citationReport ? { citationReport: data.citationReport } : {}),
+                ...(typeof data.timeTaken === 'number' ? { timeTaken: data.timeTaken } : {}),
+              },
+            };
+          });
+          updateThreadMessages(targetThreadId, updatedMsgs);
+          setCurrentThread((prev) =>
+            prev && prev.id === targetThreadId
+              ? {
+                  ...prev,
+                  messages: prev.messages.map((m) => updatedMsgs.find((u) => u.id === m.id) || m),
+                }
+              : prev
+          );
+          setThreads(getThreads());
         },
         onError: (err) => {
           currentMessages = currentMessages.map(m => 
@@ -1169,13 +1196,13 @@ export const Assistant: React.FC = () => {
                       <span>{currentThread?.isPinned ? 'Bỏ ghim trò chuyện' : 'Ghim lên đầu danh sách'}</span>
                     </button>
 
-                    {/* Verbose / Developer Mode Toggle */}
+                    {/* Kiểm chứng trích dẫn & Nguồn RAG Toggle */}
                     <div className="flex items-center justify-between px-2.5 py-2 hover:bg-slate-50 dark:hover:bg-slate-800/60 rounded-lg border-b border-slate-100 dark:border-slate-800">
                       <div className="flex items-center gap-2">
-                        <Terminal className="size-4 text-[#2563EB]" />
+                        <ShieldCheck className="size-4 text-[#2563EB]" />
                         <div>
-                          <p className="font-semibold text-slate-800 dark:text-slate-100 text-sm">Verbose Mode</p>
-                          <p className="text-xs text-slate-400">Hiển thị RAG Top-K docs</p>
+                          <p className="font-semibold text-slate-800 dark:text-slate-100 text-sm">Kiểm chứng trích dẫn</p>
+                          <p className="text-xs text-slate-400">Đối chiếu điều luật &amp; nguồn RAG</p>
                         </div>
                       </div>
                       <button
@@ -1353,167 +1380,14 @@ export const Assistant: React.FC = () => {
                         <Thinking_indicator className="text-sm" />
                       )}
 
-                      {/* STAGE 6: KIỂM CHỨNG TRÍCH DẪN */}
-                      {!msg.isStreaming && msg.verboseInfo?.citationReport && (
-                        <Citation_report report={msg.verboseInfo.citationReport} isDark={isDark} />
-                      )}
-
-                      {/* VERBOSE DEVELOPER MODE ACCORDION */}
-                      {verboseMode && msg.verboseInfo && (
-                        <div className="mt-4 pt-3 border-t border-slate-200/60 dark:border-slate-800">
-                          <button
-                            onClick={() => {
-                              setExpandedVerboseMsgId(expandedVerboseMsgId === msg.id ? null : msg.id);
-                            }}
-                            className="flex w-full items-center justify-between rounded-lg bg-slate-100/80 dark:bg-slate-800/80 px-3 py-2 font-mono text-xs font-semibold text-[#2563EB] hover:bg-slate-200/80 dark:hover:bg-slate-700/80 transition-colors cursor-pointer"
-                          >
-                            <div className="flex items-center gap-2">
-                              <Terminal className="size-3.5" />
-                              <span>Developer Verbose Mode · RAG Pipeline Insights</span>
-                              {msg.verboseInfo.topKDocs && (
-                                <span className="rounded bg-[#2563EB]/10 px-1.5 py-0.5 text-[12px]">
-                                  {msg.verboseInfo.topKDocs.length} Docs Retrieved
-                                </span>
-                              )}
-                              {msg.verboseInfo.timeTaken && (
-                                <span className="flex items-center gap-1 text-[12px] text-slate-500 dark:text-slate-400">
-                                  <Clock className="size-3" />
-                                  {msg.verboseInfo.timeTaken.toFixed(3)}s
-                                </span>
-                              )}
-                            </div>
-                            {expandedVerboseMsgId === msg.id ? (
-                              <ChevronDown className="size-4" />
-                            ) : (
-                              <ChevronRight className="size-4" />
-                            )}
-                          </button>
-
-                          {expandedVerboseMsgId === msg.id && (
-                            <div className="mt-2 space-y-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3.5 text-xs font-sans">
-                              {/* Query Evolution */}
-                              {msg.verboseInfo.evolvedQuery && (
-                                <div className="space-y-1">
-                                  <div className="flex items-center gap-1.5 font-mono text-xs font-bold text-amber-600 dark:text-amber-400">
-                                    <Sparkles className="size-3.5" />
-                                    <span>Stage 1: Query Evolution (WizardLM Rewriter)</span>
-                                  </div>
-                                  <div className="rounded-md border border-amber-200/60 bg-amber-50/50 dark:bg-amber-950/30 p-2.5 text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
-                                    {msg.verboseInfo.evolvedQuery}
-                                  </div>
-                                </div>
-                              )}
-
-                              {/* Stage Timings */}
-                              {msg.verboseInfo.stageTimings && (
-                                <div className="grid grid-cols-3 gap-2 font-mono text-[12px]">
-                                  <div className="rounded border border-slate-200 dark:border-slate-800 p-2 bg-white dark:bg-slate-900 text-center">
-                                    <p className="text-slate-400">1. Query Evolver</p>
-                                    <p className="font-bold text-[#2563EB] mt-0.5">{msg.verboseInfo.stageTimings.queryEvolution?.toFixed(3)}s</p>
-                                  </div>
-                                  <div className="rounded border border-slate-200 dark:border-slate-800 p-2 bg-white dark:bg-slate-900 text-center">
-                                    <p className="text-slate-400">2. Hybrid RRF</p>
-                                    <p className="font-bold text-[#2563EB] mt-0.5">{msg.verboseInfo.stageTimings.retrieval?.toFixed(3)}s</p>
-                                  </div>
-                                  <div className="rounded border border-slate-200 dark:border-slate-800 p-2 bg-white dark:bg-slate-900 text-center">
-                                    <p className="text-slate-400">3. Cross-Rerank</p>
-                                    <p className="font-bold text-[#2563EB] mt-0.5">{msg.verboseInfo.stageTimings.rerank?.toFixed(3)}s</p>
-                                  </div>
-                                </div>
-                              )}
-
-                              {/* Top-K Documents List */}
-                              <div className="space-y-2">
-                                <div className="flex items-center justify-between font-mono text-xs font-bold text-slate-700 dark:text-slate-300">
-                                  <div className="flex items-center gap-1.5">
-                                    <Database className="size-3.5 text-[#2563EB]" />
-                                    <span>Stage 2 & 4: Top-K Related Documents</span>
-                                  </div>
-                                  <span className="text-[12px] text-slate-400 font-normal">Re-ranked by bge-reranker-large</span>
-                                </div>
-
-                                {msg.verboseInfo.topKDocs && msg.verboseInfo.topKDocs.length > 0 ? (
-                                  <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
-                                    {msg.verboseInfo.topKDocs.map((doc, docIdx) => (
-                                      <div
-                                        key={doc.chunk_id || docIdx}
-                                        className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 shadow-xs transition-colors hover:border-[#2563EB]/50"
-                                      >
-                                        <div className="flex items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-1.5 mb-1.5">
-                                          <div className="flex items-center gap-2 font-mono text-xs">
-                                            <span className="flex size-5 items-center justify-center rounded bg-[#2563EB] text-white font-bold text-[12px]">
-                                              #{docIdx + 1}
-                                            </span>
-                                            <span className="font-bold text-slate-800 dark:text-slate-200">
-                                              {doc.metadata?.so_hieu || doc.doc_id}
-                                            </span>
-                                            {doc.dieu && (
-                                              <span className="rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 text-slate-600 dark:text-slate-300">
-                                                Điều {doc.dieu}
-                                              </span>
-                                            )}
-                                          </div>
-                                          <div className="flex items-center gap-1.5 font-mono text-[12px]">
-                                            <span className="text-slate-400">Rerank Score:</span>
-                                            <span className="font-bold text-emerald-600 dark:text-emerald-400">
-                                              {doc.score.toFixed(4)}
-                                            </span>
-                                          </div>
-                                        </div>
-
-                                        <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed font-sans line-clamp-3">
-                                          {doc.content}
-                                        </p>
-
-                                        {(() => {
-                                          const law = libraryLawFor(doc);
-                                          return law ? (
-                                            <a
-                                              href={lawPath(law.id, normalizeArticleNumber(doc.dieu))}
-                                              target="_blank"
-                                              rel="noopener noreferrer"
-                                              className="group/lib mt-2 inline-flex items-center gap-1.5 font-sans text-xs font-semibold text-[#2563EB] hover:underline underline-offset-2"
-                                            >
-                                              <BookOpen className="size-3.5" />
-                                              Đọc toàn văn trong Thư viện
-                                              <ChevronRight className="size-3 transition-transform group-hover/lib:translate-x-0.5" />
-                                            </a>
-                                          ) : null;
-                                        })()}
-
-                                        {doc.metadata && (
-                                          <div className="mt-2 flex flex-wrap gap-1.5 font-mono text-[11px] text-slate-400 border-t border-slate-100 dark:border-slate-800/80 pt-1.5">
-                                            {doc.metadata.loai_van_ban && (
-                                              <span className="rounded bg-slate-100 dark:bg-slate-800 px-1 py-0.5">
-                                                {doc.metadata.loai_van_ban}
-                                              </span>
-                                            )}
-                                            {doc.metadata.co_quan_ban_hanh && (
-                                              <span className="rounded bg-slate-100 dark:bg-slate-800 px-1 py-0.5">
-                                                {doc.metadata.co_quan_ban_hanh}
-                                              </span>
-                                            )}
-                                            {doc.metadata.tinh_trang && (
-                                              <span className={`rounded px-1 py-0.5 ${
-                                                doc.metadata.tinh_trang.toLowerCase().includes('còn hiệu lực')
-                                                  ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-400'
-                                                  : 'bg-amber-50 text-amber-600 dark:bg-amber-950/40 dark:text-amber-400'
-                                              }`}>
-                                                {doc.metadata.tinh_trang}
-                                              </span>
-                                            )}
-                                          </div>
-                                        )}
-                                      </div>
-                                    ))}
-                                  </div>
-                                ) : (
-                                  <p className="text-xs text-slate-400 font-mono italic">Không có tài liệu nào được trả về.</p>
-                                )}
-                              </div>
-                            </div>
-                          )}
-                        </div>
+                      {/* KIỂM CHỨNG TRÍCH DẪN & NGUỒN RAG (bật trong Cài đặt) */}
+                      {verboseMode && !msg.isStreaming && msg.verboseInfo && (
+                        <Citation_report
+                          report={msg.verboseInfo.citationReport}
+                          verboseInfo={msg.verboseInfo}
+                          isDark={isDark}
+                          resolveLibraryLaw={libraryLawFor}
+                        />
                       )}
 
                       {/* NÚT MỞ NHÁNH THẢO LUẬN RIÊNG BIỆT (SUB-THREAD BRANCH) */}

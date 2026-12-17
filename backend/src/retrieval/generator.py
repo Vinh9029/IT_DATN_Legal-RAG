@@ -304,7 +304,7 @@ class LegalGenerator:
         self.max_tokens = max_tokens
         self._timeout = timeout
         self._ollama_host = ollama_host or os.getenv("OLLAMA_HOST", "http://localhost:11434")
-        self._ollama_model = ollama_model or os.getenv("OLLAMA_MODEL_NAME", "qwen3:4b")
+        self._ollama_model = ollama_model or os.getenv("OLLAMA_MODEL_NAME", "qwen3.5:4b")
         self._ollama_num_ctx = ollama_num_ctx or int(os.getenv("OLLAMA_NUM_CTX", "32768"))
 
         # ── Conversation history theo session_id (sliding window 7 lượt gần nhất) ──
@@ -319,9 +319,10 @@ class LegalGenerator:
             timeout=timeout,
         )
 
-        # ── Chọn backend mặc định: Gemini ưu tiên nếu có key ──────────────
+        # ── Chọn backend mặc định: ưu tiên DEFAULT_LLM_BACKEND (mặc định Ollama qwen3.5:4b) ──
         _gemini_key = gemini_api_key or os.getenv("GEMINI_API_KEY", "")
         _gemini_model = gemini_model or os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
+        _default_backend = os.getenv("DEFAULT_LLM_BACKEND", "ollama").strip().lower()
 
         if _gemini_key and _GEMINI_AVAILABLE:
             self._gemini_client = genai.Client(api_key=_gemini_key)
@@ -330,23 +331,33 @@ class LegalGenerator:
                 temperature=temperature,
                 max_output_tokens=max_tokens,
             )
-            self._backend = "gemini"
             self._gemini_model_name = _gemini_model
-            logger.info(
-                f"LegalGenerator khởi tạo | default_backend=Gemini | model={_gemini_model} | "
-                f"temperature={temperature} | max_output_tokens={max_tokens}"
-            )
         else:
             if _gemini_key and not _GEMINI_AVAILABLE:
                 logger.warning(
                     "GEMINI_API_KEY được set nhưng google-genai chưa cài. "
-                    "Fallback sang LM Studio. Chạy: pip install google-genai"
+                    "Bỏ qua Gemini. Chạy: pip install google-genai"
                 )
             self._gemini_client = None
+            self._gemini_model_name = _gemini_model
+
+        if _default_backend == "gemini" and self._gemini_client is not None:
+            self._backend = "gemini"
+            logger.info(
+                f"LegalGenerator khởi tạo | default_backend=Gemini | model={_gemini_model} | "
+                f"temperature={temperature} | max_output_tokens={max_tokens}"
+            )
+        elif _default_backend == "lmstudio":
             self._backend = "lmstudio"
             logger.info(
                 f"LegalGenerator khởi tạo | default_backend=LMStudio | model={model} | "
                 f"ollama_model={self._ollama_model} | base_url={base_url}"
+            )
+        else:
+            self._backend = "ollama"
+            logger.info(
+                f"LegalGenerator khởi tạo | default_backend=Ollama | model={self._ollama_model} | "
+                f"temperature={temperature} | max_output_tokens={max_tokens} | host={self._ollama_host}"
             )
 
     # ── Conversation History Management ──────────────────────────────────────
@@ -546,7 +557,7 @@ class LegalGenerator:
         """Xác định (provider, model) cho request hiện tại."""
         provider = (llm_provider or self._backend or "lmstudio").strip().lower()
         if provider == "ollama":
-            model = (llm_model or self._ollama_model or "qwen3:4b").strip()
+            model = (llm_model or self._ollama_model or "qwen3.5:4b").strip()
             return "ollama", model
         if provider == "gemini" and self._gemini_client is not None:
             model = (llm_model or self._gemini_model_name).strip()

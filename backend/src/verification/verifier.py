@@ -96,8 +96,8 @@ class CrossEncoderScorer:
             return []
         data = [[a, b] for a, b in pairs]
         if self.use_flag:
-            s = self.model.compute_score(data, normalize=True)
-            return [float(s)] if isinstance(s, (int, float)) else [float(x) for x in s]
+            from src.retrieval.reranker import compute_flag_reranker_scores
+            return compute_flag_reranker_scores(self.model, data, normalize=True)
         import math
         raw = self.model.predict(data)
         return [1 / (1 + math.exp(-float(x))) for x in raw]

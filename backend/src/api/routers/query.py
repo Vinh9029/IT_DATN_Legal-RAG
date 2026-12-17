@@ -1,4 +1,5 @@
 import re
+import threading
 import time
 import json
 from concurrent.futures import ThreadPoolExecutor
@@ -22,9 +23,11 @@ from src.retrieval.web_tools import (
     serialize_tool_calls_for_response,
 )
 try:
-    from src.verification.stage import run_citation_stage
+    from src.verification.stage import get_verifier, run_citation_stage
 except Exception as _e:  # Stage 6 là phần thêm: lỗi import không được làm sập router
     logger.warning(f"Stage 6 (Citation Verification) không import được, bỏ qua: {_e}")
+    def get_verifier(_reranker=None):
+        return None
     def run_citation_stage(**_kwargs):
         return None
 from config.settings import (
@@ -59,7 +62,8 @@ def _classify_specificity(query: str) -> str:
     """Phân loại độ đặc thù câu hỏi bằng heuristic regex (không cần LLM/ML)."""
     return "narrow" if _NARROW_PATTERNS.search(query) else "broad"
 
-# Lazy-initialized singletons (tránh load model khi import)
+# Lazy-initialized singletons (tránh load model khi import), bảo vệ bằng _init_lock
+_init_lock = threading.Lock()
 _dense_retriever: DenseRetriever | None = None
 _sparse_retriever: SparseRetriever | None = None
 _graph_expander: GraphExpander | None = None
@@ -73,60 +77,109 @@ def _get_retrievers():
     global _dense_retriever, _sparse_retriever, _graph_expander
     global _reranker, _generator, _query_rewriter, _chunks_cache
 
-    if _dense_retriever is None:
-        logger.info("Initializing all RAG components...")
-        chunks_path = PROCESSED_DATA_DIR / "chunks" / "chunks.jsonl"
+    if _dense_retriever is not None:
+        return _dense_retriever, _sparse_retriever, _graph_expander, _reranker, _generator, _query_rewriter, _chunks_cache
 
-        _dense_retriever = DenseRetriever(
-            db_type=VECTOR_DB_TYPE,
-            qdrant_host=QDRANT_HOST,
-            qdrant_port=QDRANT_PORT,
-            qdrant_url=QDRANT_URL,
-            qdrant_api_key=QDRANT_API_KEY,
-            qdrant_collection=QDRANT_COLLECTION_NAME,
-            pinecone_api_key=PINECONE_API_KEY,
-            pinecone_env=PINECONE_ENVIRONMENT,
-            pinecone_index=PINECONE_INDEX_NAME,
-            model_name=EMBEDDING_MODEL
-        )
-        _sparse_retriever = SparseRetriever(
-            index_dir=INDEXES_DIR / "bm25",
-            chunks_path=chunks_path
-        )
-        _graph_expander = GraphExpander(
-            uri=NEO4J_URI, user=NEO4J_USER, password=NEO4J_PASSWORD
-        )
-        _reranker = CrossEncoderReranker(model_name="BAAI/bge-reranker-large")
-        _generator = LegalGenerator(
-            base_url=LLM_BASE_URL,
-            api_key=LLM_API_KEY,
-            model=LLM_MODEL_NAME,
-            temperature=ANSWER_TEMPERATURE,
-            max_tokens=MAX_TOKENS,
-            gemini_api_key=GEMINI_API_KEY,
-            gemini_model=GEMINI_MODEL,
-            ollama_host=OLLAMA_HOST,
-            ollama_model=OLLAMA_MODEL_NAME,
-            ollama_num_ctx=OLLAMA_NUM_CTX,
-        )
-        _query_rewriter = QueryRewriter(
-            base_url=LLM_BASE_URL,
-            api_key=LLM_API_KEY,
-            model=LLM_MODEL_NAME,
-            ollama_host=OLLAMA_HOST,
-            ollama_model=OLLAMA_MODEL_NAME,
-            gemini_api_key=GEMINI_API_KEY,
-            gemini_model=GEMINI_MODEL,
-        )
+    with _init_lock:
+        if _dense_retriever is None:
+            t0 = time.time()
+            logger.info("Initializing all RAG components in parallel...")
+            chunks_path = PROCESSED_DATA_DIR / "chunks" / "chunks.jsonl"
 
-        # Load chunks vào memory để map content cho dense results
-        if chunks_path.exists():
-            with open(chunks_path, "r", encoding="utf-8") as f:
-                for line in f:
-                    data = json.loads(line)
-                    _chunks_cache[data["chunk_id"]] = data
+            def _init_dense():
+                return DenseRetriever(
+                    db_type=VECTOR_DB_TYPE,
+                    qdrant_host=QDRANT_HOST,
+                    qdrant_port=QDRANT_PORT,
+                    qdrant_url=QDRANT_URL,
+                    qdrant_api_key=QDRANT_API_KEY,
+                    qdrant_collection=QDRANT_COLLECTION_NAME,
+                    pinecone_api_key=PINECONE_API_KEY,
+                    pinecone_env=PINECONE_ENVIRONMENT,
+                    pinecone_index=PINECONE_INDEX_NAME,
+                    model_name=EMBEDDING_MODEL,
+                )
+
+            def _init_sparse():
+                return SparseRetriever(index_dir=INDEXES_DIR / "bm25", chunks_path=chunks_path)
+
+            def _init_graph():
+                return GraphExpander(uri=NEO4J_URI, user=NEO4J_USER, password=NEO4J_PASSWORD)
+
+            def _init_reranker():
+                return CrossEncoderReranker(model_name="BAAI/bge-reranker-large")
+
+            def _init_generator():
+                return LegalGenerator(
+                    base_url=LLM_BASE_URL,
+                    api_key=LLM_API_KEY,
+                    model=LLM_MODEL_NAME,
+                    temperature=ANSWER_TEMPERATURE,
+                    max_tokens=MAX_TOKENS,
+                    gemini_api_key=GEMINI_API_KEY,
+                    gemini_model=GEMINI_MODEL,
+                    ollama_host=OLLAMA_HOST,
+                    ollama_model=OLLAMA_MODEL_NAME,
+                    ollama_num_ctx=OLLAMA_NUM_CTX,
+                )
+
+            def _init_rewriter():
+                return QueryRewriter(
+                    base_url=LLM_BASE_URL,
+                    api_key=LLM_API_KEY,
+                    model=LLM_MODEL_NAME,
+                    ollama_host=OLLAMA_HOST,
+                    ollama_model=OLLAMA_MODEL_NAME,
+                    gemini_api_key=GEMINI_API_KEY,
+                    gemini_model=GEMINI_MODEL,
+                )
+
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                f_dense = pool.submit(_init_dense)
+                f_sparse = pool.submit(_init_sparse)
+                f_graph = pool.submit(_init_graph)
+                f_rerank = pool.submit(_init_reranker)
+                f_gen = pool.submit(_init_generator)
+                f_rewrite = pool.submit(_init_rewriter)
+
+                sparse_r = f_sparse.result()
+                graph_r = f_graph.result()
+                rerank_r = f_rerank.result()
+                gen_r = f_gen.result()
+                rewrite_r = f_rewrite.result()
+                dense_r = f_dense.result()
+
+            # Tái sử dụng chunks_cache đã nạp bởi SparseRetriever thay vì đọc chunks.jsonl lần 2
+            if getattr(sparse_r, "chunks_cache", None):
+                _chunks_cache = sparse_r.chunks_cache
+            elif chunks_path.exists():
+                with open(chunks_path, "r", encoding="utf-8") as f:
+                    for line in f:
+                        data = json.loads(line)
+                        _chunks_cache[data["chunk_id"]] = data
+
+            _sparse_retriever = sparse_r
+            _graph_expander = graph_r
+            _reranker = rerank_r
+            _generator = gen_r
+            _query_rewriter = rewrite_r
+            _dense_retriever = dense_r
+            logger.info(f"All RAG components initialized in {time.time() - t0:.2f}s (chunks_cache={len(_chunks_cache)})")
 
     return _dense_retriever, _sparse_retriever, _graph_expander, _reranker, _generator, _query_rewriter, _chunks_cache
+
+
+def prewarm_rag_pipeline():
+    """Pre-warm toàn bộ RAG components + Stage 6 verifier ngay khi khởi động server."""
+    try:
+        t0 = time.time()
+        from src.indexing.bm25_builder import tokenize_vietnamese
+        tokenize_vietnamese("khởi tạo bộ tách từ")
+        _get_retrievers()
+        get_verifier(_reranker)
+        logger.info(f"Pre-warm RAG + Stage 6 hoàn tất trong {time.time() - t0:.2f}s")
+    except Exception as e:
+        logger.warning(f"Pre-warm RAG gặp lỗi (sẽ lazy-init khi có request): {e}")
 
 
 def _run_stage0_web_tools(request: QueryRequest, slash_cmd: str | None, effective_query: str, generator: LegalGenerator):
@@ -148,6 +201,27 @@ def _run_stage0_web_tools(request: QueryRequest, slash_cmd: str | None, effectiv
     return None, []
 
 
+def _merge_dedup_results(primary: list[dict], secondary: list[dict], limit: int) -> list[dict]:
+    """Gộp kết quả truy xuất đã rewrite với kết quả tìm kiếm sơ bộ theo chunk_id, giữ score cao hơn."""
+    merged: dict[str, dict] = {}
+    for item in primary:
+        cid = item.get("chunk_id")
+        if not cid:
+            continue
+        copy_item = dict(item)
+        existing = merged.get(cid)
+        if existing is None or copy_item.get("score", 0.0) > existing.get("score", 0.0):
+            merged[cid] = copy_item
+    for item in secondary:
+        cid = item.get("chunk_id")
+        if not cid:
+            continue
+        if cid not in merged:
+            merged[cid] = dict(item)
+    ordered = sorted(merged.values(), key=lambda x: x.get("score", 0.0), reverse=True)
+    return ordered[:limit]
+
+
 def _run_rag_stages_1_to_4(
     request: QueryRequest,
     effective_query: str,
@@ -158,42 +232,75 @@ def _run_rag_stages_1_to_4(
     rewriter: QueryRewriter,
     cache: dict,
 ):
-    """Chạy Stage 1 (Rewrite) -> Stage 2 (Hybrid) -> Stage 3 (Graph) -> Stage 4 (Rerank)."""
-    # ─── Stage 1: PhoBERT Classifier (User Input) + User Prompt Rewrite ─────
-    try:
-        rewritten = rewriter.rewrite(
-            effective_query,
-            llm_provider=request.llm_provider,
-            llm_model=request.llm_model,
-        )
-        retrieval_query = rewritten["rewritten_query"]
-        specificity = rewritten["specificity"]
-        rewrite_mode = rewritten.get("rewrite_mode", "rule")
-    except Exception as e:
-        logger.warning(f"QueryRewriter lỗi, fallback về query gốc: {e}")
-        retrieval_query = effective_query
-        specificity = _classify_specificity(effective_query)
-        rewrite_mode = "fallback"
+    """
+    Chạy song song Stage 1 (PhoBERT + LLM Rewrite) và tìm kiếm sơ bộ trên câu gốc
+    (Speculative Retrieval), sau đó Stage 2C (RRF) -> Stage 3 (Graph) -> Stage 4 (Rerank).
+    """
+    rule_query = rewriter._rule_normalize(effective_query)
+    spec_limit = request.top_k * 4
+
+    def _safe_rewrite():
+        try:
+            return rewriter.rewrite(
+                effective_query,
+                llm_provider=request.llm_provider,
+                llm_model=request.llm_model,
+            )
+        except Exception as e:
+            logger.warning(f"QueryRewriter lỗi, fallback về query gốc: {e}")
+            return {
+                "rewritten_query": effective_query,
+                "specificity": _classify_specificity(effective_query),
+                "rewrite_mode": "fallback",
+            }
+
+    # ─── Stage 1 + Speculative Stage 2A/2B song song ─────────
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        rewrite_future = pool.submit(_safe_rewrite)
+        spec_sparse_future = pool.submit(sparse_r.search, rule_query, spec_limit)
+        spec_dense_future = pool.submit(dense_r.search, rule_query, spec_limit)
+
+        rewritten = rewrite_future.result()
+        spec_sparse = spec_sparse_future.result()
+        spec_dense = spec_dense_future.result()
+
+    retrieval_query = rewritten["rewritten_query"]
+    specificity = rewritten["specificity"]
+    rewrite_mode = rewritten.get("rewrite_mode", "rule")
 
     search_multiplier = 4 if specificity == "broad" else 2
     graph_depth = 2 if specificity == "broad" else 1
+    target_k = request.top_k * search_multiplier
     logger.info(
-        f"Stage 1 done | rewrite={rewrite_mode} | specificity={specificity} | "
+        f"Stage 1 + Speculative Retrieval done | rewrite={rewrite_mode} | specificity={specificity} | "
         f"multiplier={search_multiplier} | rewritten='{retrieval_query[:80]}'"
     )
 
-    # ─── Stage 2A & 2B: Parallel Retrieval ───────────────────
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        sparse_future = pool.submit(sparse_r.search, retrieval_query, request.top_k * search_multiplier)
-        dense_future = pool.submit(dense_r.search, retrieval_query, request.top_k * search_multiplier)
-        sparse_results = sparse_future.result()
-        dense_results = dense_future.result()
+    spec_sparse = spec_sparse[:target_k]
+    spec_dense = spec_dense[:target_k]
 
+    # Nếu LLM không đổi query so với rule_query, dùng luôn kết quả tìm kiếm sơ bộ (tiết kiệm 1 vòng Stage 2)
+    if retrieval_query.strip().lower() == rule_query.strip().lower():
+        sparse_results = spec_sparse
+        dense_results = spec_dense
+    else:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            sparse_future = pool.submit(sparse_r.search, retrieval_query, target_k)
+            dense_future = pool.submit(dense_r.search, retrieval_query, target_k)
+            rw_sparse = sparse_future.result()
+            rw_dense = dense_future.result()
+        sparse_results = _merge_dedup_results(rw_sparse, spec_sparse, target_k)
+        dense_results = _merge_dedup_results(rw_dense, spec_dense, target_k)
+
+    enriched_dense = []
     for res in dense_results:
-        cached = cache.get(res["chunk_id"])
+        item = dict(res)
+        cached = cache.get(item.get("chunk_id"))
         if cached:
-            res["content"] = cached.get("content", "")
-            res.setdefault("metadata", cached.get("metadata", {}))
+            item["content"] = cached.get("content", "")
+            item.setdefault("metadata", cached.get("metadata", {}))
+        enriched_dense.append(item)
+    dense_results = enriched_dense
 
     logger.info(f"Stage 2 done | dense={len(dense_results)}, sparse={len(sparse_results)}")
 
@@ -201,7 +308,7 @@ def _run_rag_stages_1_to_4(
     fused = reciprocal_rank_fusion(
         dense_results=dense_results,
         sparse_results=sparse_results,
-        top_k=request.top_k * search_multiplier
+        top_k=target_k
     )
     logger.info(f"Stage 2C (RRF) done | fused={len(fused)}")
 
@@ -312,9 +419,21 @@ def query_legal_documents_stream(request: QueryRequest):
             elif ev_type == "content":
                 yield _sse({"type": "content", "delta": ev.get("delta", "")})
             elif ev_type == "done":
-                # Stage 6: kiểm chứng trích dẫn sau khi stream xong. Nếu sửa được,
-                # "answer" của event done là bản đã sửa (frontend lấy answer này làm bản cuối).
+                # Trả ngay câu trả lời Stage 5 cho client (không chặn chờ Stage 6),
+                # sau đó chạy Stage 6 bất đồng bộ và đẩy tiếp event "citation".
                 answer = ev.get("answer")
+                yield _sse({
+                    "type": "done",
+                    "answer": answer,
+                    "citation_report": None,
+                    "llm_answer_original": None,
+                    "thinking_content": ev.get("thinking"),
+                    "model_used": f"{ev.get('provider')}/{ev.get('model')}",
+                    "tool_calls": tool_calls,
+                    "time_taken": time.time() - start_time,
+                    "citation_pending": bool(answer),
+                })
+
                 citation_stage = run_citation_stage(
                     query=effective_query,
                     answer=answer,
@@ -326,17 +445,13 @@ def query_legal_documents_stream(request: QueryRequest):
                     llm_model=ev.get("model"),
                 )
                 if citation_stage:
-                    answer = citation_stage["final_answer"]
-                yield _sse({
-                    "type": "done",
-                    "answer": answer,
-                    "citation_report": citation_stage["report"] if citation_stage else None,
-                    "llm_answer_original": citation_stage["original_answer"] if citation_stage else None,
-                    "thinking_content": ev.get("thinking"),
-                    "model_used": f"{ev.get('provider')}/{ev.get('model')}",
-                    "tool_calls": tool_calls,
-                    "time_taken": time.time() - start_time,
-                })
+                    yield _sse({
+                        "type": "citation",
+                        "citation_report": citation_stage["report"],
+                        "answer": citation_stage["final_answer"],
+                        "llm_answer_original": citation_stage["original_answer"],
+                        "time_taken": time.time() - start_time,
+                    })
 
     return StreamingResponse(
         event_stream(),

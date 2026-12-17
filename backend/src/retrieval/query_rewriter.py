@@ -11,6 +11,7 @@ Thay thế hoàn toàn bước "evolve prompt" trước đây:
 
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -111,7 +112,7 @@ class QueryRewriter:
         self.model = model
         self.temperature = temperature
         self._ollama_host = ollama_host or os.getenv("OLLAMA_HOST", "http://localhost:11434")
-        self._ollama_model = ollama_model or os.getenv("OLLAMA_MODEL_NAME", "qwen3:4b")
+        self._ollama_model = ollama_model or os.getenv("OLLAMA_MODEL_NAME", "qwen3.5:4b")
         self._gemini_model = gemini_model or os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
 
         gemini_key = gemini_api_key or os.getenv("GEMINI_API_KEY", "")
@@ -167,7 +168,7 @@ class QueryRewriter:
         """Viết lại câu hỏi bằng LLM đang chọn; fallback an toàn về query đã chuẩn hóa."""
         prompt_tpl = USER_REWRITE_PROMPT_EN if self._is_english(query) else USER_REWRITE_PROMPT_VI
         prompt = prompt_tpl.format(query=query)
-        provider = (llm_provider or "lmstudio").strip().lower()
+        provider = (llm_provider or os.getenv("DEFAULT_LLM_BACKEND", "ollama")).strip().lower()
 
         try:
             if provider == "ollama" and _OLLAMA_AVAILABLE and ollama_sdk is not None:
@@ -220,16 +221,22 @@ class QueryRewriter:
           1. Phân loại User Input bằng PhoBERT RoutingClassifier → 'broad' | 'narrow'
           2. Chuẩn hóa rule-based + viết lại câu hỏi (nếu cần) cho bước Retrieval
         """
-        # PhoBERT RoutingClassifier phân loại trực tiếp từ User Input gốc
-        specificity = self.classifier.predict(query)
-
         normalized = self._rule_normalize(query)
         if self._needs_llm_rewrite(normalized):
-            rewritten_query = self._llm_rewrite(
-                normalized, llm_provider=llm_provider, llm_model=llm_model
-            )
+            # Chạy song song PhoBERT classifier và LLM rewrite vì cả hai đều chỉ phụ thuộc query gốc
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                cls_future = pool.submit(self.classifier.predict, query)
+                llm_future = pool.submit(
+                    self._llm_rewrite,
+                    normalized,
+                    llm_provider=llm_provider,
+                    llm_model=llm_model,
+                )
+                specificity = cls_future.result()
+                rewritten_query = llm_future.result()
             rewrite_mode = "llm" if rewritten_query != normalized else "rule"
         else:
+            specificity = self.classifier.predict(query)
             rewritten_query = normalized
             rewrite_mode = "rule"
 
