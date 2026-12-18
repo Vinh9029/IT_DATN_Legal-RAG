@@ -18,7 +18,7 @@ chỉ đổi kích thước pool.
     lms load meta-llama-3.1-8b-instruct
     python evol_instruct/scripts/17_eval_retrieval.py rewrite           # Llama viết lại câu (lâu nhất)
     python evol_instruct/scripts/17_eval_retrieval.py retrieve          # phân loại q/q̃ + BM25/dense top-200
-    G:/venv_ft/Scripts/python evol_instruct/scripts/17_eval_retrieval.py rerank   # cross-encoder, cần GPU
+    <venv_ft>/Scripts/python evol_instruct/scripts/17_eval_retrieval.py rerank   # cross-encoder, cần GPU
     python evol_instruct/scripts/17_eval_retrieval.py report            # bảng, hình, bootstrap
 
 Thêm `--limit 20` để chạy thử trên vài câu mỗi split.
@@ -324,7 +324,7 @@ def cmd_rerank(args):
 
     from config.settings import LLM_MODEL_NAME
 
-    assert torch.cuda.is_available(), "Cần GPU — chạy bằng G:/venv_ft/Scripts/python"
+    assert torch.cuda.is_available(), "Cần GPU — chạy bằng <venv_ft>/Scripts/python"
     items = {it["item_id"]: it for it in load_items(args.limit)}
     rewrites = load_rewrites(LLM_MODEL_NAME)
     done = {d["item_id"] for d in read_jsonl(RERANK_PATH)}

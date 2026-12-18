@@ -6,7 +6,7 @@ import { Brand_mark } from '@/components/Brand_mark';
 import { Button } from '@/components/ui/button';
 import { Legal_disclaimer } from '@/components/Legal_disclaimer';
 import { Status_badge } from '@/components/Status_badge';
-import { Citation_report } from '@/components/Citation_report';
+import { Citation_report, Cited_tag, citedArticleStatus } from '@/components/Citation_report';
 import { Model_selector } from '@/components/Model_selector';
 import { Thinking_indicator } from '@/components/Thinking_indicator';
 import { Profile_modal } from '@/components/Profile_modal';
@@ -1226,7 +1226,7 @@ export const Assistant: React.FC = () => {
 
                       {/* STAGE 6: KIỂM CHỨNG TRÍCH DẪN */}
                       {!msg.isStreaming && msg.verboseInfo?.citationReport && (
-                        <Citation_report report={msg.verboseInfo.citationReport} isDark={isDark} />
+                        <Citation_report report={msg.verboseInfo.citationReport} docs={msg.verboseInfo.topKDocs} isDark={isDark} />
                       )}
 
                       {/* VERBOSE DEVELOPER MODE ACCORDION */}
@@ -1302,6 +1302,11 @@ export const Assistant: React.FC = () => {
                                   </div>
                                   <span className="text-[12px] text-slate-400 font-normal">Re-ranked by bge-reranker-large</span>
                                 </div>
+                                {msg.verboseInfo.citationReport && (
+                                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                                    Xếp theo độ liên quan với câu hỏi, không theo độ đúng.
+                                  </p>
+                                )}
 
                                 {msg.verboseInfo.topKDocs && msg.verboseInfo.topKDocs.length > 0 ? (
                                   <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
@@ -1322,6 +1327,9 @@ export const Assistant: React.FC = () => {
                                               <span className="rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 text-slate-600 dark:text-slate-300">
                                                 Điều {doc.dieu}
                                               </span>
+                                            )}
+                                            {msg.verboseInfo?.citationReport && (
+                                              <Cited_tag doc={doc} cited={citedArticleStatus(msg.verboseInfo.citationReport)} />
                                             )}
                                           </div>
                                           <div className="flex items-center gap-1.5 font-mono text-[12px]">
@@ -1598,6 +1606,11 @@ export const Assistant: React.FC = () => {
                           <div className="flex items-center gap-2">
                             <span className="font-mono text-xs font-bold text-[#2563EB]">{cmd.command}</span>
                             <span className="text-xs font-semibold truncate">{cmd.title}</span>
+                            {cmd.kind !== 'rag' && (
+                              <span className="shrink-0 rounded bg-amber-100 px-1 py-px text-[11px] font-semibold text-amber-700 dark:bg-amber-950/50 dark:text-amber-300">
+                                Sắp có
+                              </span>
+                            )}
                           </div>
                           <p className={`mt-0.5 text-xs truncate ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
                             {cmd.description} · VD: <span className="font-mono">{cmd.example}</span>
@@ -1817,7 +1830,7 @@ export const Assistant: React.FC = () => {
                     </button>
                   )}
 
-                  {/* Slash Command Trigger */}
+                  {/* Slash Command Trigger — Tra cứu Web chưa hoàn thiện (Future work) */}
                   <button
                     type="button"
                     onClick={() => {
@@ -1826,7 +1839,7 @@ export const Assistant: React.FC = () => {
                       inputTextareaRef.current?.focus();
                     }}
                     aria-pressed={isSlashMenuOpen}
-                    title="Mở danh sách Slash Command (/vbpl, /thuvien, /websearch...)"
+                    title="Mở danh sách Slash Command (/vbpl, /thuvien, /websearch...) — Tra cứu Web đang được phát triển"
                     className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-semibold transition-all cursor-pointer ${
                       isSlashMenuOpen
                         ? 'border-[#2563EB] bg-[#2563EB]/15 text-[#2563EB]'
@@ -1837,6 +1850,9 @@ export const Assistant: React.FC = () => {
                   >
                     <span className="font-mono font-bold text-[#2563EB]">/</span>
                     <span className="hidden sm:inline">Tra cứu Web</span>
+                    <span className="rounded bg-amber-100 px-1 py-px text-[11px] font-semibold text-amber-700 dark:bg-amber-950/50 dark:text-amber-300">
+                      Sắp có
+                    </span>
                   </button>
                 </div>
 

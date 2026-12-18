@@ -8,10 +8,10 @@ câu hỏi, nên nó phải tự học đổi kiểu trả lời (ngắn / IRAC 
 Khác script 20: model 3B nên train bf16 thẳng (không lượng tử hoá), token kết
 thúc lấy từ chat template của Qwen (`<|im_end|>`), không phải `<|eot_id|>`.
 
-Cần venv có torch CUDA (G:/venv_ft) và `lms unload --all` trước. Chạy từ backend/:
+Cần venv có torch CUDA (<venv_ft>) và `lms unload --all` trước. Chạy từ backend/:
 
-    G:/venv_ft/Scripts/python.exe evol_instruct/scripts/24_finetune_qa_student.py
-    G:/venv_ft/Scripts/python.exe evol_instruct/scripts/24_finetune_qa_student.py --limit 40 --epochs 1
+    <venv_ft>/Scripts/python.exe evol_instruct/scripts/24_finetune_qa_student.py
+    <venv_ft>/Scripts/python.exe evol_instruct/scripts/24_finetune_qa_student.py --limit 40 --epochs 1
 """
 
 import argparse
@@ -66,7 +66,7 @@ def main():
     from transformers import AutoModelForCausalLM, AutoTokenizer, Trainer, TrainingArguments
 
     if not torch.cuda.is_available():
-        sys.exit("❌ Không thấy CUDA — chạy bằng G:/venv_ft (torch CUDA).")
+        sys.exit("❌ Không thấy CUDA — chạy bằng <venv_ft> (torch CUDA).")
 
     train_recs = load_split("train.json")
     eval_recs = load_split("val.json")

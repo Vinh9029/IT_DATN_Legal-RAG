@@ -9,8 +9,8 @@ Hệ thống so sánh (cùng prompt student, cùng context):
 
 Lệnh (chạy từ backend/):
     python  evol_instruct/scripts/25_eval_qa_student.py sample --n 200
-    G:/venv_ft/Scripts/python evol_instruct/scripts/25_eval_qa_student.py gen-hf --name qwen3b_base
-    G:/venv_ft/Scripts/python evol_instruct/scripts/25_eval_qa_student.py gen-hf --name qwen3b_ft --adapter models/qa_student_qwen3b_lora
+    <venv_ft>/Scripts/python evol_instruct/scripts/25_eval_qa_student.py gen-hf --name qwen3b_base
+    <venv_ft>/Scripts/python evol_instruct/scripts/25_eval_qa_student.py gen-hf --name qwen3b_ft --adapter models/qa_student_qwen3b_lora
     python  evol_instruct/scripts/25_eval_qa_student.py gen-lms --name llama8b --model meta-llama-3.1-8b-instruct
     python  evol_instruct/scripts/25_eval_qa_student.py metrics
     python  evol_instruct/scripts/25_eval_qa_student.py judge --a qwen3b_ft --b qwen3b_base --judge google/gemma-4-12b-qat
