@@ -1,4 +1,5 @@
 import pickle
+import numpy as np
 from rank_bm25 import BM25Okapi
 from pathlib import Path
 from loguru import logger
@@ -35,23 +36,27 @@ class SparseRetriever:
                 self.chunks_cache[data["chunk_id"]] = data
 
     def search(self, query: str, top_k: int = 10) -> list[dict]:
-        if not self.bm25:
+        if not self.bm25 or top_k <= 0:
             return []
             
         tokenized_query = tokenize_vietnamese(query)
-        scores = self.bm25.get_scores(tokenized_query)
-        
-        # Get top_k indices
-        top_indices = sorted(range(len(scores)), key=lambda i: scores[i], reverse=True)[:top_k]
+        scores = np.asarray(self.bm25.get_scores(tokenized_query))
+        if scores.size == 0:
+            return []
+
+        k = min(top_k, scores.size)
+        top_idx = np.argpartition(scores, -k)[-k:]
+        top_indices = top_idx[np.argsort(scores[top_idx])[::-1]]
         
         results = []
         for idx in top_indices:
-            score = scores[idx]
+            score = float(scores[int(idx)])
             if score > 0:
-                chunk_id = self.chunk_ids[idx]
+                chunk_id = self.chunk_ids[int(idx)]
                 chunk_data = self.chunks_cache.get(chunk_id)
                 if chunk_data:
-                    chunk_data["score"] = score
-                    results.append(chunk_data)
+                    item = dict(chunk_data)
+                    item["score"] = score
+                    results.append(item)
                     
         return results

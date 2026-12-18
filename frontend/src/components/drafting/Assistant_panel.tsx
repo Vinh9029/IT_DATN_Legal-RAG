@@ -201,20 +201,18 @@ export const Assistant_panel: React.FC<AssistantPanelProps> = ({
         {pending && (
           <div className="space-y-2">
             {streamingThinking && (
-              <div className="rounded-xl border border-violet-200/80 bg-violet-50/60">
+              <div className="space-y-1.5 text-xs text-slate-500">
                 <button
                   type="button"
                   onClick={() => setLiveThinkOpen((o) => !o)}
-                  className="flex w-full items-center justify-between px-3 py-1.5 text-xs font-semibold text-violet-700 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 transition-colors hover:text-slate-700 cursor-pointer"
                 >
-                  <span className="flex items-center gap-1.5">
-                    <Brain className="size-3.5 animate-pulse" />
-                    <span>Đang suy nghĩ (Thinking)...</span>
-                  </span>
+                  <Brain className="size-3.5 animate-pulse" />
+                  <span>Đang suy nghĩ (Thinking)...</span>
                   {liveThinkOpen ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
                 </button>
                 {liveThinkOpen && (
-                  <div className="max-h-52 overflow-y-auto border-t border-violet-200/60 px-3 py-2 text-xs leading-relaxed text-slate-600 whitespace-pre-wrap">
+                  <div className="max-h-52 overflow-y-auto border-l-2 border-slate-200 pl-3 py-1 text-xs leading-relaxed text-slate-500 whitespace-pre-wrap">
                     {streamingThinking}
                   </div>
                 )}
@@ -316,16 +314,17 @@ export const Assistant_panel: React.FC<AssistantPanelProps> = ({
               type="button"
               onClick={onToggleThinking}
               aria-pressed={thinking}
-              title={`Bật/tắt chế độ suy luận Thinking cho ${selectedModel.shortLabel}`}
+              title={`Bật/tắt chế độ suy luận sâu (Thinking) cho ${selectedModel.shortLabel}`}
               className={cn(
-                'inline-flex shrink-0 items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition-all duration-200 cursor-pointer',
+                'inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-all cursor-pointer',
                 thinking
-                  ? 'border-[#2563EB] bg-[#2563EB]/10 text-[#2563EB] shadow-xs'
-                  : 'border-slate-200 bg-slate-50/90 text-slate-600 hover:border-slate-300 hover:bg-white',
+                  ? 'border-[#2563EB] bg-[#2563EB]/15 text-[#2563EB] shadow-xs'
+                  : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-slate-300',
               )}
             >
               <Brain className="size-3.5" />
               <span>Thinking</span>
+              <span className={cn('size-1.5 rounded-full', thinking ? 'bg-[#2563EB]' : 'bg-slate-400')} />
             </button>
           )}
         </div>
@@ -354,20 +353,18 @@ const Assistant_message: React.FC<{
   return (
     <div className="community-rise">
       {message.thinking && (
-        <div className="mb-2 rounded-xl border border-violet-200/80 bg-violet-50/60">
+        <div className="mb-2 space-y-1.5 text-xs text-slate-500">
           <button
             type="button"
             onClick={() => setThinkOpen((o) => !o)}
-            className="flex w-full items-center justify-between px-3 py-1.5 text-xs font-semibold text-violet-700 cursor-pointer"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 transition-colors hover:text-slate-700 cursor-pointer"
           >
-            <span className="flex items-center gap-1.5">
-              <Brain className="size-3.5" />
-              <span>Quá trình suy nghĩ</span>
-            </span>
+            <Brain className="size-3.5" />
+            <span>Đã suy nghĩ (Thinking)</span>
             {thinkOpen ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
           </button>
           {thinkOpen && (
-            <div className="max-h-48 overflow-y-auto border-t border-violet-200/60 px-3 py-2 text-xs leading-relaxed text-slate-600 whitespace-pre-wrap">
+            <div className="max-h-48 overflow-y-auto border-l-2 border-slate-200 pl-3 py-1 text-xs leading-relaxed text-slate-500 whitespace-pre-wrap">
               {message.thinking}
             </div>
           )}

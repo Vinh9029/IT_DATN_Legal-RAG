@@ -1,5 +1,5 @@
 import { supabase } from './supabase';
-import type { VerboseRAGInfo, LegalChunk, ToolCallInfo } from './session-store';
+import type { VerboseRAGInfo, LegalChunk, ToolCallInfo, CitationReport } from './session-store';
 import type { LlmProvider } from './llm-options';
 
 export interface StreamAnswerMeta {
@@ -22,11 +22,19 @@ export interface StreamAnswerOptions {
   sessionId?: string;
 }
 
+export interface CitationUpdatePayload {
+  citationReport?: CitationReport;
+  answer?: string;
+  originalAnswer?: string;
+  timeTaken?: number;
+}
+
 export interface StreamCallbacks {
   onChunk: (chunk: string) => void;
   onThinkingChunk?: (thinking: string) => void;
   onToolCalls?: (toolCalls: ToolCallInfo[]) => void;
   onVerboseInfo?: (info: VerboseRAGInfo) => void;
+  onCitationUpdate?: (data: CitationUpdatePayload) => void;
   onComplete: (fullText: string, verboseInfo?: VerboseRAGInfo, meta?: StreamAnswerMeta) => void;
   onError: (error: Error) => void;
 }
@@ -439,6 +447,22 @@ async function tryStreamFromBackend(
             toolCalls: Array.isArray(ev.tool_calls) ? ev.tool_calls : toolCalls,
           },
         );
+      } else if (ev.type === 'citation') {
+        if (typeof ev.time_taken === 'number') {
+          verboseInfo = { ...verboseInfo, timeTaken: ev.time_taken };
+        }
+        if (ev.citation_report) {
+          verboseInfo = { ...verboseInfo, citationReport: ev.citation_report };
+        }
+        const cleanedAnswer = ev.answer
+          ? trimRepeatedBlocks(splitThinkingClient(ev.answer).clean)
+          : undefined;
+        callbacks.onCitationUpdate?.({
+          citationReport: ev.citation_report || undefined,
+          answer: cleanedAnswer,
+          originalAnswer: ev.llm_answer_original || undefined,
+          timeTaken: typeof ev.time_taken === 'number' ? ev.time_taken : undefined,
+        });
       }
     };
 
@@ -702,4 +726,52 @@ export async function streamQuickChat(
       callbacks.onError(err instanceof Error ? err : new Error('Loi ket noi tro ly nhanh.'));
     }
   }
+}
+
+export interface ExtractTextResult {
+  filename: string;
+  file_type: string;
+  text: string;
+  char_count: number;
+  truncated: boolean;
+  is_scanned_pdf: boolean;
+  warning?: string | null;
+}
+
+function readFileAsBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const commaIdx = result.indexOf(',');
+      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+    };
+    reader.onerror = () => reject(new Error('Không thể đọc dữ liệu tệp trên trình duyệt.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+export async function extractDocumentText(file: File): Promise<ExtractTextResult> {
+  const content_base64 = await readFileAsBase64(file);
+  const res = await fetch(`${RAG_BACKEND_URL}/api/extract-text`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      filename: file.name,
+      content_base64,
+    }),
+  });
+
+  if (!res.ok) {
+    let detail = `Không thể trích xuất văn bản (HTTP ${res.status}).`;
+    try {
+      const data = await res.json();
+      if (data?.detail) detail = String(data.detail);
+    } catch {
+      // ignore non-JSON error body
+    }
+    throw new Error(detail);
+  }
+
+  return (await res.json()) as ExtractTextResult;
 }

@@ -16,8 +16,14 @@ về heuristic đơn giản dựa trên độ dài câu hỏi.
 
 import json
 import logging
+import threading
 from pathlib import Path
 from typing import Literal
+
+try:
+    from src.indexing.bm25_builder import _WORD_TOKENIZE_LOCK
+except ImportError:
+    _WORD_TOKENIZE_LOCK = threading.Lock()
 
 logger = logging.getLogger(__name__)
 
@@ -31,9 +37,10 @@ SEGMENTER_NAME = "underthesea.word_tokenize"
 
 
 def segment_vi(text: str) -> str:
-    """Tách từ tiếng Việt theo định dạng PhoBERT cần ("khởi_kiện")."""
+    """Tách từ tiếng Việt theo định dạng PhoBERT cần ("khởi_kiện"), thread-safe."""
     from underthesea import word_tokenize
-    return word_tokenize(text, format="text")
+    with _WORD_TOKENIZE_LOCK:
+        return word_tokenize(text, format="text")
 
 
 class RoutingClassifier:
@@ -90,7 +97,12 @@ class RoutingClassifier:
                 str(self.model_dir), use_fast=False
             )
 
-            device = "cuda" if torch.cuda.is_available() else "cpu"
+            if torch.cuda.is_available():
+                device = "cuda"
+            elif getattr(torch.backends, "mps", None) and torch.backends.mps.is_available():
+                device = "mps"
+            else:
+                device = "cpu"
             # num_labels/id2label phải khớp lúc train, nếu không base model dựng
             # head phân loại sai kích thước trước khi nạp trọng số adapter.
             self._model = AutoPeftModelForSequenceClassification.from_pretrained(

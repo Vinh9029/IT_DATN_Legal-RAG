@@ -84,7 +84,7 @@ export type Block =
       omitIfEmpty?: string[];
     }
   /** Ô dạng khối: textarea hoặc list chiếm trọn các dòng riêng */
-  | { type: 'field'; field: string; note?: number; indent?: boolean; omitIfEmpty?: boolean }
+  | { type: 'field'; field: string; note?: number; indent?: boolean; omitIfEmpty?: boolean; prefix?: string; insetMm?: number }
   /** Chữ ký các bên, chia cột */
   | { type: 'signatures'; parties: SignatureParty[] };
 
