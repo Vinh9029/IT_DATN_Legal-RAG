@@ -5,6 +5,7 @@ export type LlmModelId =
   // | 'qwen3-ollama'
   // | 'qwen3-8b-ollama'
   | 'qwen35-ollama'
+  | 'qwen35-legal-ollama'
   | 'gemini-3.8-flash'
   | 'gemini-3.8-pro';
 
@@ -55,6 +56,15 @@ export const LLM_MODEL_OPTIONS: LlmModelOption[] = [
     engineTag: 'Ollama',
     supportsNativeThinking: true,
     supportsVision: true,
+  },
+  {
+  id: 'qwen35-legal-ollama',
+    label: 'Qwen3.5 4B Legal FT (Ollama)',
+    shortLabel: 'Qwen3.5 4B · Legal FT',
+    provider: 'ollama',
+    model: 'qwen3.5-legal:4b',
+    engineTag: 'Ollama',
+    supportsNativeThinking: true,
   },
 ];
 
