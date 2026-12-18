@@ -1,0 +1,7 @@
+{
+  "base_model": "Qwen/Qwen3.5-4B",
+  "adapter": "models/qa_student_qwen35_4b_lora",
+  "lora_r": 16,
+  "lora_alpha": 32,
+  "merged_modules": 200
+}
