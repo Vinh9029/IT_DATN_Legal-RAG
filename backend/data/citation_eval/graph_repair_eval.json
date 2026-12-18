@@ -1,0 +1,425 @@
+{
+  "c6_build": {
+    "n_c0_rows": 986,
+    "n_c6": 653,
+    "skipped": {
+      "no_predecessor": 331,
+      "corrupted_not_resolved_to_predecessor": 2
+    },
+    "by_split": {
+      "dev": 314,
+      "test": 339
+    },
+    "n_source_docs": 56,
+    "n_predecessor_docs": 75,
+    "seed": 42
+  },
+  "c6_locate": {
+    "dev/hint": {
+      "detect": {
+        "n": 314,
+        "k": 314,
+        "rate": 1.0
+      },
+      "has_successor": {
+        "n": 314,
+        "k": 314,
+        "rate": 1.0
+      },
+      "top1_is_src": {
+        "n": 314,
+        "k": 303,
+        "rate": 0.965
+      },
+      "multi_candidate": {
+        "n": 314,
+        "k": 19,
+        "rate": 0.0605
+      },
+      "abstain": {
+        "n": 314,
+        "k": 4,
+        "rate": 0.0127
+      },
+      "doc_hit": {
+        "n": 314,
+        "k": 309,
+        "rate": 0.9841
+      },
+      "dieu_hit": {
+        "n": 314,
+        "k": 276,
+        "rate": 0.879
+      },
+      "dieu_precision_when_suggested": {
+        "n": 310,
+        "k": 276,
+        "rate": 0.8903
+      }
+    },
+    "dev/nohint": {
+      "detect": {
+        "n": 314,
+        "k": 314,
+        "rate": 1.0
+      },
+      "has_successor": {
+        "n": 314,
+        "k": 314,
+        "rate": 1.0
+      },
+      "top1_is_src": {
+        "n": 314,
+        "k": 303,
+        "rate": 0.965
+      },
+      "multi_candidate": {
+        "n": 314,
+        "k": 19,
+        "rate": 0.0605
+      },
+      "abstain": {
+        "n": 314,
+        "k": 4,
+        "rate": 0.0127
+      },
+      "doc_hit": {
+        "n": 314,
+        "k": 309,
+        "rate": 0.9841
+      },
+      "dieu_hit": {
+        "n": 314,
+        "k": 276,
+        "rate": 0.879
+      },
+      "dieu_precision_when_suggested": {
+        "n": 310,
+        "k": 276,
+        "rate": 0.8903
+      }
+    },
+    "test/hint": {
+      "detect": {
+        "n": 339,
+        "k": 339,
+        "rate": 1.0
+      },
+      "has_successor": {
+        "n": 339,
+        "k": 339,
+        "rate": 1.0
+      },
+      "top1_is_src": {
+        "n": 339,
+        "k": 336,
+        "rate": 0.9912
+      },
+      "multi_candidate": {
+        "n": 339,
+        "k": 7,
+        "rate": 0.0206
+      },
+      "abstain": {
+        "n": 339,
+        "k": 9,
+        "rate": 0.0265
+      },
+      "doc_hit": {
+        "n": 339,
+        "k": 330,
+        "rate": 0.9735
+      },
+      "dieu_hit": {
+        "n": 339,
+        "k": 313,
+        "rate": 0.9233
+      },
+      "dieu_precision_when_suggested": {
+        "n": 330,
+        "k": 313,
+        "rate": 0.9485
+      }
+    },
+    "test/nohint": {
+      "detect": {
+        "n": 339,
+        "k": 339,
+        "rate": 1.0
+      },
+      "has_successor": {
+        "n": 339,
+        "k": 339,
+        "rate": 1.0
+      },
+      "top1_is_src": {
+        "n": 339,
+        "k": 336,
+        "rate": 0.9912
+      },
+      "multi_candidate": {
+        "n": 339,
+        "k": 7,
+        "rate": 0.0206
+      },
+      "abstain": {
+        "n": 339,
+        "k": 9,
+        "rate": 0.0265
+      },
+      "doc_hit": {
+        "n": 339,
+        "k": 330,
+        "rate": 0.9735
+      },
+      "dieu_hit": {
+        "n": 339,
+        "k": 313,
+        "rate": 0.9233
+      },
+      "dieu_precision_when_suggested": {
+        "n": 330,
+        "k": 313,
+        "rate": 0.9485
+      }
+    }
+  },
+  "c6_repair": {
+    "ctx=out/graph=0": {
+      "n": 339,
+      "attempted": {
+        "n": 339,
+        "k": 339,
+        "rate": 1.0
+      },
+      "accepted": {
+        "n": 339,
+        "k": 238,
+        "rate": 0.7021
+      },
+      "final_fixed": {
+        "n": 339,
+        "k": 97,
+        "rate": 0.2861
+      },
+      "final_doc_fixed": {
+        "n": 339,
+        "k": 234,
+        "rate": 0.6903
+      },
+      "final_still_cites_old": {
+        "n": 339,
+        "k": 105,
+        "rate": 0.3097
+      },
+      "final_no_citation": {
+        "n": 339,
+        "k": 0,
+        "rate": 0.0
+      },
+      "raw_fixed": {
+        "n": 339,
+        "k": 109,
+        "rate": 0.3215
+      },
+      "pre_fixed": {
+        "n": 339,
+        "k": 0,
+        "rate": 0.0
+      },
+      "hard_final_fixed": {
+        "n": 101,
+        "k": 23,
+        "rate": 0.2277
+      },
+      "median_seconds": 13.0
+    },
+    "ctx=out/graph=1": {
+      "n": 339,
+      "attempted": {
+        "n": 339,
+        "k": 339,
+        "rate": 1.0
+      },
+      "accepted": {
+        "n": 339,
+        "k": 311,
+        "rate": 0.9174
+      },
+      "final_fixed": {
+        "n": 339,
+        "k": 293,
+        "rate": 0.8643
+      },
+      "final_doc_fixed": {
+        "n": 339,
+        "k": 311,
+        "rate": 0.9174
+      },
+      "final_still_cites_old": {
+        "n": 339,
+        "k": 28,
+        "rate": 0.0826
+      },
+      "final_no_citation": {
+        "n": 339,
+        "k": 0,
+        "rate": 0.0
+      },
+      "raw_fixed": {
+        "n": 339,
+        "k": 313,
+        "rate": 0.9233
+      },
+      "pre_fixed": {
+        "n": 339,
+        "k": 0,
+        "rate": 0.0
+      },
+      "hard_final_fixed": {
+        "n": 101,
+        "k": 86,
+        "rate": 0.8515
+      },
+      "median_seconds": 13.2
+    },
+    "ctx=out/paired": {
+      "n": 339,
+      "graph_only_fixed": 209,
+      "nograph_only_fixed": 13,
+      "diff_fixed": 0.5782,
+      "ci95_group_bootstrap": [
+        0.4,
+        0.6517
+      ]
+    },
+    "ctx=out/paired_hard": {
+      "n": 101,
+      "graph_only_fixed": 67,
+      "nograph_only_fixed": 4,
+      "diff_fixed": 0.6238,
+      "ci95_group_bootstrap": [
+        0.4808,
+        0.72
+      ]
+    },
+    "ctx=in/graph=0": {
+      "n": 339,
+      "attempted": {
+        "n": 339,
+        "k": 339,
+        "rate": 1.0
+      },
+      "accepted": {
+        "n": 339,
+        "k": 310,
+        "rate": 0.9145
+      },
+      "final_fixed": {
+        "n": 339,
+        "k": 300,
+        "rate": 0.885
+      },
+      "final_doc_fixed": {
+        "n": 339,
+        "k": 309,
+        "rate": 0.9115
+      },
+      "final_still_cites_old": {
+        "n": 339,
+        "k": 30,
+        "rate": 0.0885
+      },
+      "final_no_citation": {
+        "n": 339,
+        "k": 0,
+        "rate": 0.0
+      },
+      "raw_fixed": {
+        "n": 339,
+        "k": 322,
+        "rate": 0.9499
+      },
+      "pre_fixed": {
+        "n": 339,
+        "k": 0,
+        "rate": 0.0
+      },
+      "hard_final_fixed": {
+        "n": 92,
+        "k": 79,
+        "rate": 0.8587
+      },
+      "median_seconds": 12.2
+    },
+    "ctx=in/graph=1": {
+      "n": 339,
+      "attempted": {
+        "n": 339,
+        "k": 339,
+        "rate": 1.0
+      },
+      "accepted": {
+        "n": 339,
+        "k": 318,
+        "rate": 0.9381
+      },
+      "final_fixed": {
+        "n": 339,
+        "k": 305,
+        "rate": 0.8997
+      },
+      "final_doc_fixed": {
+        "n": 339,
+        "k": 317,
+        "rate": 0.9351
+      },
+      "final_still_cites_old": {
+        "n": 339,
+        "k": 22,
+        "rate": 0.0649
+      },
+      "final_no_citation": {
+        "n": 339,
+        "k": 0,
+        "rate": 0.0
+      },
+      "raw_fixed": {
+        "n": 339,
+        "k": 322,
+        "rate": 0.9499
+      },
+      "pre_fixed": {
+        "n": 339,
+        "k": 0,
+        "rate": 0.0
+      },
+      "hard_final_fixed": {
+        "n": 92,
+        "k": 83,
+        "rate": 0.9022
+      },
+      "median_seconds": 13.6
+    },
+    "ctx=in/paired": {
+      "n": 339,
+      "graph_only_fixed": 13,
+      "nograph_only_fixed": 8,
+      "diff_fixed": 0.0147,
+      "ci95_group_bootstrap": [
+        -0.0354,
+        0.0392
+      ]
+    },
+    "ctx=in/paired_hard": {
+      "n": 92,
+      "graph_only_fixed": 5,
+      "nograph_only_fixed": 1,
+      "diff_fixed": 0.0435,
+      "ci95_group_bootstrap": [
+        -0.0465,
+        0.0774
+      ]
+    }
+  }
+}

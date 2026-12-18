@@ -7,6 +7,8 @@ Ba bảng, dựng bởi `scripts/offline_rag/06_build_citation_index.py`:
 - articles: nội dung từng Điều của các văn bản có trong KB (chunks.jsonl) —
   đúng corpus mà retrieval đang dùng.
 - aliases: tên gọi → doc_id ("bộ luật dân sự 2015" → 95942).
+- legal_edges (tuỳ chọn): đồ thị hiệu lực cũ → mới, dựng bởi
+  `scripts/offline_rag/07_build_legal_edges.py` (xem legal_graph.py).
 """
 
 import sqlite3
@@ -86,6 +88,7 @@ class CitationIndex:
             )
         self._local = threading.local()
         self._alias_names: Optional[list[str]] = None
+        self._has_edges: Optional[bool] = None
 
     def _conn(self) -> sqlite3.Connection:
         conn = getattr(self._local, "conn", None)
@@ -129,6 +132,23 @@ class CitationIndex:
             "SELECT content FROM articles WHERE doc_id = ? AND dieu = ?",
             (doc_id, str(dieu))).fetchone()
         return row[0] if row else None
+
+    # ── Đồ thị hiệu lực (bảng legal_edges, xem legal_graph.py) ──
+    def has_edges(self) -> bool:
+        if getattr(self, "_has_edges", None) is None:
+            row = self._conn().execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='legal_edges'").fetchone()
+            self._has_edges = row is not None
+        return self._has_edges
+
+    def edges_from(self, old_id: str, kinds: tuple[str, ...]) -> list[tuple[str, str]]:
+        """(new_id, kind) của các cạnh đi ra từ văn bản cũ; rỗng nếu chỉ mục chưa có bảng."""
+        if not kinds or not self.has_edges():
+            return []
+        q = ",".join("?" * len(kinds))
+        return [tuple(r) for r in self._conn().execute(
+            f"SELECT new_id, kind FROM legal_edges WHERE old_id = ? AND kind IN ({q})",
+            (old_id, *kinds)).fetchall()]
 
     def build_info(self) -> dict:
         return dict(self._conn().execute("SELECT key, value FROM build_info").fetchall())
