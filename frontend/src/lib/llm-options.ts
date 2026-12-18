@@ -58,13 +58,15 @@ export const LLM_MODEL_OPTIONS: LlmModelOption[] = [
     supportsVision: true,
   },
   {
-  id: 'qwen35-legal-ollama',
-    label: 'Qwen3.5 4B Legal FT (Ollama)',
-    shortLabel: 'Qwen3.5 4B · Legal FT',
+    id: 'qwen35-legal-ollama',
+    label: 'Qwen3.5 4B Legal Fine-tuned (Ollama Vision)',
+    shortLabel: 'Qwen3.5 4B Legal · FT',
     provider: 'ollama',
     model: 'qwen3.5-legal:4b',
     engineTag: 'Ollama',
-    supportsNativeThinking: true,
+    // Fine-tune với thinking tắt (HF: ThanhVu101/Vietnamese-Legal-Qwen3.5-4B-GGUF)
+    supportsNativeThinking: false,
+    supportsVision: true,
   },
 ];
 

@@ -1,0 +1,6 @@
+*
+!.gitignore
+!merge_info.json
+!gguf/
+gguf/*
+!gguf/Modelfile

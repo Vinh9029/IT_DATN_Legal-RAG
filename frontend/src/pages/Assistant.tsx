@@ -1601,6 +1601,11 @@ export const Assistant: React.FC = () => {
                           <div className="flex items-center gap-2">
                             <span className="font-mono text-xs font-bold text-[#2563EB]">{cmd.command}</span>
                             <span className="text-xs font-semibold truncate">{cmd.title}</span>
+                            {cmd.kind !== 'rag' && (
+                              <span className="shrink-0 rounded bg-amber-100 px-1 py-px text-[11px] font-semibold text-amber-700 dark:bg-amber-950/50 dark:text-amber-300">
+                                Sắp có
+                              </span>
+                            )}
                           </div>
                           <p className={`mt-0.5 text-xs truncate ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
                             {cmd.description} · VD: <span className="font-mono">{cmd.example}</span>
@@ -1849,7 +1854,7 @@ export const Assistant: React.FC = () => {
                     )}
                   </button>
 
-                  {/* Slash Command Trigger */}
+                  {/* Slash Command Trigger — Tra cứu Web chưa hoàn thiện (Future work) */}
                   <button
                     type="button"
                     onClick={() => {
@@ -1858,7 +1863,7 @@ export const Assistant: React.FC = () => {
                       inputTextareaRef.current?.focus();
                     }}
                     aria-pressed={isSlashMenuOpen}
-                    title="Mở danh sách Slash Command (/vbpl, /thuvien, /websearch...)"
+                    title="Mở danh sách Slash Command (/vbpl, /thuvien, /websearch...) — Tra cứu Web đang được phát triển"
                     className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-semibold transition-all cursor-pointer ${
                       isSlashMenuOpen
                         ? 'border-[#2563EB] bg-[#2563EB]/15 text-[#2563EB]'
@@ -1869,6 +1874,9 @@ export const Assistant: React.FC = () => {
                   >
                     <span className="font-mono font-bold text-[#2563EB]">/</span>
                     <span className="hidden sm:inline">Tra cứu Web</span>
+                    <span className="rounded bg-amber-100 px-1 py-px text-[11px] font-semibold text-amber-700 dark:bg-amber-950/50 dark:text-amber-300">
+                      Sắp có
+                    </span>
                   </button>
                 </div>
 
