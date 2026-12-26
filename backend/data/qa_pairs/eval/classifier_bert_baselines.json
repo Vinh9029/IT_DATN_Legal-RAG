@@ -1,0 +1,993 @@
+{
+  "mbert": {
+    "base_model": "google-bert/bert-base-multilingual-cased",
+    "segmented": false,
+    "lr": 2e-05,
+    "epochs_run": 3.0,
+    "best_val_f1": 0.9959,
+    "train_seconds": 82,
+    "n_truncated": {
+      "train": 0,
+      "val": 0,
+      "test": 0
+    },
+    "val": {
+      "n": 970,
+      "accuracy": 0.9959,
+      "f1_macro": 0.9959,
+      "errors": 4,
+      "by_mode": {
+        "citation": {
+          "n": 480,
+          "accuracy": 0.9979
+        },
+        "situation": {
+          "n": 490,
+          "accuracy": 0.9939
+        }
+      }
+    },
+    "test": {
+      "n": 948,
+      "accuracy": 0.9989,
+      "f1_macro": 0.9989,
+      "errors": 1,
+      "by_mode": {
+        "citation": {
+          "n": 442,
+          "accuracy": 1.0
+        },
+        "situation": {
+          "n": 506,
+          "accuracy": 0.998
+        }
+      }
+    },
+    "test_rewritten": {
+      "n": 942,
+      "accuracy": 0.5679,
+      "f1_macro": 0.47,
+      "errors": 407,
+      "by_mode": {
+        "citation": {
+          "n": 438,
+          "accuracy": 0.5662
+        },
+        "situation": {
+          "n": 504,
+          "accuracy": 0.5694
+        }
+      },
+      "broad_to_narrow": 406,
+      "narrow_to_broad": 1
+    }
+  },
+  "xlmr": {
+    "base_model": "FacebookAI/xlm-roberta-base",
+    "segmented": false,
+    "lr": 2e-05,
+    "epochs_run": 3.0,
+    "best_val_f1": 0.9969,
+    "train_seconds": 112,
+    "n_truncated": {
+      "train": 0,
+      "val": 0,
+      "test": 0
+    },
+    "val": {
+      "n": 970,
+      "accuracy": 0.9969,
+      "f1_macro": 0.9969,
+      "errors": 3,
+      "by_mode": {
+        "citation": {
+          "n": 480,
+          "accuracy": 0.9979
+        },
+        "situation": {
+          "n": 490,
+          "accuracy": 0.9959
+        }
+      }
+    },
+    "test": {
+      "n": 948,
+      "accuracy": 0.9979,
+      "f1_macro": 0.9979,
+      "errors": 2,
+      "by_mode": {
+        "citation": {
+          "n": 442,
+          "accuracy": 1.0
+        },
+        "situation": {
+          "n": 506,
+          "accuracy": 0.996
+        }
+      }
+    },
+    "test_rewritten": {
+      "n": 942,
+      "accuracy": 0.7038,
+      "f1_macro": 0.6788,
+      "errors": 279,
+      "by_mode": {
+        "citation": {
+          "n": 438,
+          "accuracy": 0.6941
+        },
+        "situation": {
+          "n": 504,
+          "accuracy": 0.7123
+        }
+      },
+      "broad_to_narrow": 271,
+      "narrow_to_broad": 8
+    }
+  },
+  "phobert_full": {
+    "base_model": "vinai/phobert-base-v2",
+    "segmented": true,
+    "lr": 2e-05,
+    "epochs_run": 5.0,
+    "best_val_f1": 0.9969,
+    "train_seconds": 168,
+    "n_truncated": {
+      "train": 0,
+      "val": 0,
+      "test": 0
+    },
+    "val": {
+      "n": 970,
+      "accuracy": 0.9969,
+      "f1_macro": 0.9969,
+      "errors": 3,
+      "by_mode": {
+        "citation": {
+          "n": 480,
+          "accuracy": 0.9979
+        },
+        "situation": {
+          "n": 490,
+          "accuracy": 0.9959
+        }
+      }
+    },
+    "test": {
+      "n": 948,
+      "accuracy": 0.9979,
+      "f1_macro": 0.9979,
+      "errors": 2,
+      "by_mode": {
+        "citation": {
+          "n": 442,
+          "accuracy": 1.0
+        },
+        "situation": {
+          "n": 506,
+          "accuracy": 0.996
+        }
+      }
+    },
+    "test_rewritten": {
+      "n": 942,
+      "accuracy": 0.5563,
+      "f1_macro": 0.4475,
+      "errors": 418,
+      "by_mode": {
+        "citation": {
+          "n": 438,
+          "accuracy": 0.5457
+        },
+        "situation": {
+          "n": 504,
+          "accuracy": 0.5655
+        }
+      },
+      "broad_to_narrow": 418,
+      "narrow_to_broad": 0
+    }
+  },
+  "multi_seed": {
+    "phobert_lora": {
+      "42": {
+        "base_model": "vinai/phobert-base-v2",
+        "segmented": true,
+        "lr": 0.0002,
+        "seed": 42,
+        "trainable_params": 1181954,
+        "total_params": 136181764,
+        "epochs_run": 3.0,
+        "best_val_f1": 0.9979,
+        "train_seconds": 39,
+        "n_truncated": {
+          "train": 0,
+          "val": 0,
+          "test": 0
+        },
+        "val": {
+          "n": 970,
+          "accuracy": 0.9979,
+          "f1_macro": 0.9979,
+          "errors": 2,
+          "by_mode": {
+            "citation": {
+              "n": 480,
+              "accuracy": 0.9958
+            },
+            "situation": {
+              "n": 490,
+              "accuracy": 1.0
+            }
+          }
+        },
+        "test": {
+          "n": 948,
+          "accuracy": 0.9968,
+          "f1_macro": 0.9968,
+          "errors": 3,
+          "by_mode": {
+            "citation": {
+              "n": 442,
+              "accuracy": 1.0
+            },
+            "situation": {
+              "n": 506,
+              "accuracy": 0.9941
+            }
+          }
+        },
+        "test_rewritten": {
+          "n": 942,
+          "accuracy": 0.7155,
+          "f1_macro": 0.6964,
+          "errors": 268,
+          "by_mode": {
+            "citation": {
+              "n": 438,
+              "accuracy": 0.6986
+            },
+            "situation": {
+              "n": 504,
+              "accuracy": 0.7302
+            }
+          },
+          "broad_to_narrow": 252,
+          "narrow_to_broad": 16
+        }
+      },
+      "43": {
+        "base_model": "vinai/phobert-base-v2",
+        "segmented": true,
+        "lr": 0.0002,
+        "seed": 43,
+        "trainable_params": 1181954,
+        "total_params": 136181764,
+        "epochs_run": 3.0,
+        "best_val_f1": 0.9969,
+        "train_seconds": 38,
+        "n_truncated": {
+          "train": 0,
+          "val": 0,
+          "test": 0
+        },
+        "val": {
+          "n": 970,
+          "accuracy": 0.9969,
+          "f1_macro": 0.9969,
+          "errors": 3,
+          "by_mode": {
+            "citation": {
+              "n": 480,
+              "accuracy": 0.9979
+            },
+            "situation": {
+              "n": 490,
+              "accuracy": 0.9959
+            }
+          }
+        },
+        "test": {
+          "n": 948,
+          "accuracy": 0.9989,
+          "f1_macro": 0.9989,
+          "errors": 1,
+          "by_mode": {
+            "citation": {
+              "n": 442,
+              "accuracy": 1.0
+            },
+            "situation": {
+              "n": 506,
+              "accuracy": 0.998
+            }
+          }
+        },
+        "test_rewritten": {
+          "n": 942,
+          "accuracy": 0.5626,
+          "f1_macro": 0.4592,
+          "errors": 412,
+          "by_mode": {
+            "citation": {
+              "n": 438,
+              "accuracy": 0.5616
+            },
+            "situation": {
+              "n": 504,
+              "accuracy": 0.5635
+            }
+          },
+          "broad_to_narrow": 412,
+          "narrow_to_broad": 0
+        }
+      },
+      "44": {
+        "base_model": "vinai/phobert-base-v2",
+        "segmented": true,
+        "lr": 0.0002,
+        "seed": 44,
+        "trainable_params": 1181954,
+        "total_params": 136181764,
+        "epochs_run": 3.0,
+        "best_val_f1": 0.9959,
+        "train_seconds": 37,
+        "n_truncated": {
+          "train": 0,
+          "val": 0,
+          "test": 0
+        },
+        "val": {
+          "n": 970,
+          "accuracy": 0.9959,
+          "f1_macro": 0.9959,
+          "errors": 4,
+          "by_mode": {
+            "citation": {
+              "n": 480,
+              "accuracy": 0.9958
+            },
+            "situation": {
+              "n": 490,
+              "accuracy": 0.9959
+            }
+          }
+        },
+        "test": {
+          "n": 948,
+          "accuracy": 0.9989,
+          "f1_macro": 0.9989,
+          "errors": 1,
+          "by_mode": {
+            "citation": {
+              "n": 442,
+              "accuracy": 1.0
+            },
+            "situation": {
+              "n": 506,
+              "accuracy": 0.998
+            }
+          }
+        },
+        "test_rewritten": {
+          "n": 942,
+          "accuracy": 0.5754,
+          "f1_macro": 0.482,
+          "errors": 400,
+          "by_mode": {
+            "citation": {
+              "n": 438,
+              "accuracy": 0.5708
+            },
+            "situation": {
+              "n": 504,
+              "accuracy": 0.5794
+            }
+          },
+          "broad_to_narrow": 400,
+          "narrow_to_broad": 0
+        }
+      }
+    },
+    "mbert": {
+      "42": {
+        "base_model": "google-bert/bert-base-multilingual-cased",
+        "segmented": false,
+        "lr": 2e-05,
+        "seed": 42,
+        "trainable_params": 177854978,
+        "total_params": 177854978,
+        "epochs_run": 3.0,
+        "best_val_f1": 0.9959,
+        "train_seconds": 62,
+        "n_truncated": {
+          "train": 0,
+          "val": 0,
+          "test": 0
+        },
+        "val": {
+          "n": 970,
+          "accuracy": 0.9959,
+          "f1_macro": 0.9959,
+          "errors": 4,
+          "by_mode": {
+            "citation": {
+              "n": 480,
+              "accuracy": 0.9979
+            },
+            "situation": {
+              "n": 490,
+              "accuracy": 0.9939
+            }
+          }
+        },
+        "test": {
+          "n": 948,
+          "accuracy": 0.9989,
+          "f1_macro": 0.9989,
+          "errors": 1,
+          "by_mode": {
+            "citation": {
+              "n": 442,
+              "accuracy": 1.0
+            },
+            "situation": {
+              "n": 506,
+              "accuracy": 0.998
+            }
+          }
+        },
+        "test_rewritten": {
+          "n": 942,
+          "accuracy": 0.5679,
+          "f1_macro": 0.47,
+          "errors": 407,
+          "by_mode": {
+            "citation": {
+              "n": 438,
+              "accuracy": 0.5662
+            },
+            "situation": {
+              "n": 504,
+              "accuracy": 0.5694
+            }
+          },
+          "broad_to_narrow": 406,
+          "narrow_to_broad": 1
+        }
+      },
+      "43": {
+        "base_model": "google-bert/bert-base-multilingual-cased",
+        "segmented": false,
+        "lr": 2e-05,
+        "seed": 43,
+        "trainable_params": 177854978,
+        "total_params": 177854978,
+        "epochs_run": 5.0,
+        "best_val_f1": 0.9969,
+        "train_seconds": 102,
+        "n_truncated": {
+          "train": 0,
+          "val": 0,
+          "test": 0
+        },
+        "val": {
+          "n": 970,
+          "accuracy": 0.9969,
+          "f1_macro": 0.9969,
+          "errors": 3,
+          "by_mode": {
+            "citation": {
+              "n": 480,
+              "accuracy": 0.9979
+            },
+            "situation": {
+              "n": 490,
+              "accuracy": 0.9959
+            }
+          }
+        },
+        "test": {
+          "n": 948,
+          "accuracy": 0.9989,
+          "f1_macro": 0.9989,
+          "errors": 1,
+          "by_mode": {
+            "citation": {
+              "n": 442,
+              "accuracy": 1.0
+            },
+            "situation": {
+              "n": 506,
+              "accuracy": 0.998
+            }
+          }
+        },
+        "test_rewritten": {
+          "n": 942,
+          "accuracy": 0.5531,
+          "f1_macro": 0.4415,
+          "errors": 421,
+          "by_mode": {
+            "citation": {
+              "n": 438,
+              "accuracy": 0.5571
+            },
+            "situation": {
+              "n": 504,
+              "accuracy": 0.5496
+            }
+          },
+          "broad_to_narrow": 421,
+          "narrow_to_broad": 0
+        }
+      },
+      "44": {
+        "base_model": "google-bert/bert-base-multilingual-cased",
+        "segmented": false,
+        "lr": 2e-05,
+        "seed": 44,
+        "trainable_params": 177854978,
+        "total_params": 177854978,
+        "epochs_run": 4.0,
+        "best_val_f1": 0.9959,
+        "train_seconds": 81,
+        "n_truncated": {
+          "train": 0,
+          "val": 0,
+          "test": 0
+        },
+        "val": {
+          "n": 970,
+          "accuracy": 0.9959,
+          "f1_macro": 0.9959,
+          "errors": 4,
+          "by_mode": {
+            "citation": {
+              "n": 480,
+              "accuracy": 0.9979
+            },
+            "situation": {
+              "n": 490,
+              "accuracy": 0.9939
+            }
+          }
+        },
+        "test": {
+          "n": 948,
+          "accuracy": 0.9989,
+          "f1_macro": 0.9989,
+          "errors": 1,
+          "by_mode": {
+            "citation": {
+              "n": 442,
+              "accuracy": 1.0
+            },
+            "situation": {
+              "n": 506,
+              "accuracy": 0.998
+            }
+          }
+        },
+        "test_rewritten": {
+          "n": 942,
+          "accuracy": 0.6178,
+          "f1_macro": 0.555,
+          "errors": 360,
+          "by_mode": {
+            "citation": {
+              "n": 438,
+              "accuracy": 0.6164
+            },
+            "situation": {
+              "n": 504,
+              "accuracy": 0.619
+            }
+          },
+          "broad_to_narrow": 357,
+          "narrow_to_broad": 3
+        }
+      }
+    },
+    "xlmr": {
+      "42": {
+        "base_model": "FacebookAI/xlm-roberta-base",
+        "segmented": false,
+        "lr": 2e-05,
+        "seed": 42,
+        "trainable_params": 278045186,
+        "total_params": 278045186,
+        "epochs_run": 3.0,
+        "best_val_f1": 0.9969,
+        "train_seconds": 69,
+        "n_truncated": {
+          "train": 0,
+          "val": 0,
+          "test": 0
+        },
+        "val": {
+          "n": 970,
+          "accuracy": 0.9969,
+          "f1_macro": 0.9969,
+          "errors": 3,
+          "by_mode": {
+            "citation": {
+              "n": 480,
+              "accuracy": 0.9979
+            },
+            "situation": {
+              "n": 490,
+              "accuracy": 0.9959
+            }
+          }
+        },
+        "test": {
+          "n": 948,
+          "accuracy": 0.9979,
+          "f1_macro": 0.9979,
+          "errors": 2,
+          "by_mode": {
+            "citation": {
+              "n": 442,
+              "accuracy": 1.0
+            },
+            "situation": {
+              "n": 506,
+              "accuracy": 0.996
+            }
+          }
+        },
+        "test_rewritten": {
+          "n": 942,
+          "accuracy": 0.7038,
+          "f1_macro": 0.6788,
+          "errors": 279,
+          "by_mode": {
+            "citation": {
+              "n": 438,
+              "accuracy": 0.6941
+            },
+            "situation": {
+              "n": 504,
+              "accuracy": 0.7123
+            }
+          },
+          "broad_to_narrow": 271,
+          "narrow_to_broad": 8
+        }
+      },
+      "43": {
+        "base_model": "FacebookAI/xlm-roberta-base",
+        "segmented": false,
+        "lr": 2e-05,
+        "seed": 43,
+        "trainable_params": 278045186,
+        "total_params": 278045186,
+        "epochs_run": 3.0,
+        "best_val_f1": 0.9969,
+        "train_seconds": 70,
+        "n_truncated": {
+          "train": 0,
+          "val": 0,
+          "test": 0
+        },
+        "val": {
+          "n": 970,
+          "accuracy": 0.9969,
+          "f1_macro": 0.9969,
+          "errors": 3,
+          "by_mode": {
+            "citation": {
+              "n": 480,
+              "accuracy": 0.9979
+            },
+            "situation": {
+              "n": 490,
+              "accuracy": 0.9959
+            }
+          }
+        },
+        "test": {
+          "n": 948,
+          "accuracy": 0.9968,
+          "f1_macro": 0.9968,
+          "errors": 3,
+          "by_mode": {
+            "citation": {
+              "n": 442,
+              "accuracy": 0.9977
+            },
+            "situation": {
+              "n": 506,
+              "accuracy": 0.996
+            }
+          }
+        },
+        "test_rewritten": {
+          "n": 942,
+          "accuracy": 0.518,
+          "f1_macro": 0.3722,
+          "errors": 454,
+          "by_mode": {
+            "citation": {
+              "n": 438,
+              "accuracy": 0.5183
+            },
+            "situation": {
+              "n": 504,
+              "accuracy": 0.5179
+            }
+          },
+          "broad_to_narrow": 454,
+          "narrow_to_broad": 0
+        }
+      },
+      "44": {
+        "base_model": "FacebookAI/xlm-roberta-base",
+        "segmented": false,
+        "lr": 2e-05,
+        "seed": 44,
+        "trainable_params": 278045186,
+        "total_params": 278045186,
+        "epochs_run": 3.0,
+        "best_val_f1": 0.9969,
+        "train_seconds": 72,
+        "n_truncated": {
+          "train": 0,
+          "val": 0,
+          "test": 0
+        },
+        "val": {
+          "n": 970,
+          "accuracy": 0.9969,
+          "f1_macro": 0.9969,
+          "errors": 3,
+          "by_mode": {
+            "citation": {
+              "n": 480,
+              "accuracy": 0.9958
+            },
+            "situation": {
+              "n": 490,
+              "accuracy": 0.998
+            }
+          }
+        },
+        "test": {
+          "n": 948,
+          "accuracy": 0.9989,
+          "f1_macro": 0.9989,
+          "errors": 1,
+          "by_mode": {
+            "citation": {
+              "n": 442,
+              "accuracy": 1.0
+            },
+            "situation": {
+              "n": 506,
+              "accuracy": 0.998
+            }
+          }
+        },
+        "test_rewritten": {
+          "n": 942,
+          "accuracy": 0.6242,
+          "f1_macro": 0.5671,
+          "errors": 354,
+          "by_mode": {
+            "citation": {
+              "n": 438,
+              "accuracy": 0.6119
+            },
+            "situation": {
+              "n": 504,
+              "accuracy": 0.6349
+            }
+          },
+          "broad_to_narrow": 348,
+          "narrow_to_broad": 6
+        }
+      }
+    },
+    "phobert_full": {
+      "42": {
+        "base_model": "vinai/phobert-base-v2",
+        "segmented": true,
+        "lr": 2e-05,
+        "seed": 42,
+        "trainable_params": 134999810,
+        "total_params": 134999810,
+        "epochs_run": 5.0,
+        "best_val_f1": 0.9969,
+        "train_seconds": 81,
+        "n_truncated": {
+          "train": 0,
+          "val": 0,
+          "test": 0
+        },
+        "val": {
+          "n": 970,
+          "accuracy": 0.9969,
+          "f1_macro": 0.9969,
+          "errors": 3,
+          "by_mode": {
+            "citation": {
+              "n": 480,
+              "accuracy": 0.9979
+            },
+            "situation": {
+              "n": 490,
+              "accuracy": 0.9959
+            }
+          }
+        },
+        "test": {
+          "n": 948,
+          "accuracy": 0.9979,
+          "f1_macro": 0.9979,
+          "errors": 2,
+          "by_mode": {
+            "citation": {
+              "n": 442,
+              "accuracy": 1.0
+            },
+            "situation": {
+              "n": 506,
+              "accuracy": 0.996
+            }
+          }
+        },
+        "test_rewritten": {
+          "n": 942,
+          "accuracy": 0.5563,
+          "f1_macro": 0.4475,
+          "errors": 418,
+          "by_mode": {
+            "citation": {
+              "n": 438,
+              "accuracy": 0.5457
+            },
+            "situation": {
+              "n": 504,
+              "accuracy": 0.5655
+            }
+          },
+          "broad_to_narrow": 418,
+          "narrow_to_broad": 0
+        }
+      },
+      "43": {
+        "base_model": "vinai/phobert-base-v2",
+        "segmented": true,
+        "lr": 2e-05,
+        "seed": 43,
+        "trainable_params": 134999810,
+        "total_params": 134999810,
+        "epochs_run": 3.0,
+        "best_val_f1": 0.9959,
+        "train_seconds": 74,
+        "n_truncated": {
+          "train": 0,
+          "val": 0,
+          "test": 0
+        },
+        "val": {
+          "n": 970,
+          "accuracy": 0.9959,
+          "f1_macro": 0.9959,
+          "errors": 4,
+          "by_mode": {
+            "citation": {
+              "n": 480,
+              "accuracy": 0.9979
+            },
+            "situation": {
+              "n": 490,
+              "accuracy": 0.9939
+            }
+          }
+        },
+        "test": {
+          "n": 948,
+          "accuracy": 0.9979,
+          "f1_macro": 0.9979,
+          "errors": 2,
+          "by_mode": {
+            "citation": {
+              "n": 442,
+              "accuracy": 1.0
+            },
+            "situation": {
+              "n": 506,
+              "accuracy": 0.996
+            }
+          }
+        },
+        "test_rewritten": {
+          "n": 942,
+          "accuracy": 0.5722,
+          "f1_macro": 0.4787,
+          "errors": 403,
+          "by_mode": {
+            "citation": {
+              "n": 438,
+              "accuracy": 0.5594
+            },
+            "situation": {
+              "n": 504,
+              "accuracy": 0.5833
+            }
+          },
+          "broad_to_narrow": 401,
+          "narrow_to_broad": 2
+        }
+      },
+      "44": {
+        "base_model": "vinai/phobert-base-v2",
+        "segmented": true,
+        "lr": 2e-05,
+        "seed": 44,
+        "trainable_params": 134999810,
+        "total_params": 134999810,
+        "epochs_run": 3.0,
+        "best_val_f1": 0.9959,
+        "train_seconds": 75,
+        "n_truncated": {
+          "train": 0,
+          "val": 0,
+          "test": 0
+        },
+        "val": {
+          "n": 970,
+          "accuracy": 0.9959,
+          "f1_macro": 0.9959,
+          "errors": 4,
+          "by_mode": {
+            "citation": {
+              "n": 480,
+              "accuracy": 0.9979
+            },
+            "situation": {
+              "n": 490,
+              "accuracy": 0.9939
+            }
+          }
+        },
+        "test": {
+          "n": 948,
+          "accuracy": 0.9979,
+          "f1_macro": 0.9979,
+          "errors": 2,
+          "by_mode": {
+            "citation": {
+              "n": 442,
+              "accuracy": 0.9977
+            },
+            "situation": {
+              "n": 506,
+              "accuracy": 0.998
+            }
+          }
+        },
+        "test_rewritten": {
+          "n": 942,
+          "accuracy": 0.5212,
+          "f1_macro": 0.3789,
+          "errors": 451,
+          "by_mode": {
+            "citation": {
+              "n": 438,
+              "accuracy": 0.5228
+            },
+            "situation": {
+              "n": 504,
+              "accuracy": 0.5198
+            }
+          },
+          "broad_to_narrow": 451,
+          "narrow_to_broad": 0
+        }
+      }
+    }
+  }
+}

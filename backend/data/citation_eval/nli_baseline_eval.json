@@ -1,0 +1,341 @@
+{
+  "note": "Baseline NLI kiểu ALCE: chỉ thay điểm CE bằng P(entailment); ngưỡng chọn trên dev cùng tiêu chí (báo nhầm ≤5%), test chạy một lần. D3: thay điểm cho mọi trích dẫn đã qua bước nội dung; trọng số tầng theo trạng thái CE (cách lấy mẫu phiếu).",
+  "cross_encoder": {
+    "threshold_fa5": {
+      "tau": 0.7174,
+      "balanced_acc": 0.8576,
+      "tpr_bad": 0.7634,
+      "tnr_ok": 0.9517,
+      "criterion": "false_alarm<= 0.05"
+    },
+    "threshold_balanced": {
+      "tau": 0.9785,
+      "balanced_acc": 0.8922,
+      "tpr_bad": 0.9178,
+      "tnr_ok": 0.8667,
+      "criterion": "balanced_accuracy"
+    },
+    "auc_test": {
+      "C0_vs_C2": 0.9439,
+      "C0_vs_C3": 0.9888
+    },
+    "fa5": {
+      "per_variant_correct": {
+        "C0_original": 0.9504,
+        "C1_nonexistent": 1.0,
+        "C2_neighbor": 0.6648,
+        "C3_far": 0.9479,
+        "C4_expired": 1.0,
+        "C5_fabricated": 1.0
+      },
+      "precision": 0.9858,
+      "recall": 0.9007,
+      "f1": 0.9413
+    },
+    "balanced": {
+      "per_variant_correct": {
+        "C0_original": 0.8971,
+        "C1_nonexistent": 1.0,
+        "C2_neighbor": 0.8692,
+        "C3_far": 0.9892,
+        "C4_expired": 1.0,
+        "C5_fabricated": 1.0
+      },
+      "precision": 0.9727,
+      "recall": 0.9634,
+      "f1": 0.968
+    }
+  },
+  "mdeberta": {
+    "model": "MoritzLaurer/mDeBERTa-v3-base-xnli-multilingual-nli-2mil7",
+    "controlled": {
+      "threshold_fa5": {
+        "tau": 0.1112,
+        "balanced_acc": 0.563,
+        "tpr_bad": 0.1743,
+        "tnr_ok": 0.9517,
+        "criterion": "false_alarm<= 0.05"
+      },
+      "threshold_balanced": {
+        "tau": 0.5721,
+        "balanced_acc": 0.6669,
+        "tpr_bad": 0.7086,
+        "tnr_ok": 0.6253,
+        "criterion": "balanced_accuracy"
+      },
+      "auc_test": {
+        "C0_vs_C2": 0.7231,
+        "C0_vs_C3": 0.7975
+      },
+      "fa5": {
+        "per_variant_correct": {
+          "C0_original": 0.9761,
+          "C1_nonexistent": 1.0,
+          "C2_neighbor": 0.1989,
+          "C3_far": 0.2364,
+          "C4_expired": 1.0,
+          "C5_fabricated": 1.0
+        },
+        "precision": 0.99,
+        "recall": 0.6205,
+        "f1": 0.7629
+      },
+      "balanced": {
+        "per_variant_correct": {
+          "C0_original": 0.6618,
+          "C1_nonexistent": 1.0,
+          "C2_neighbor": 0.6648,
+          "C3_far": 0.7918,
+          "C4_expired": 1.0,
+          "C5_fabricated": 1.0
+        },
+        "precision": 0.9071,
+        "recall": 0.866,
+        "f1": 0.886
+      }
+    },
+    "real_answers": {
+      "n_citations": 694,
+      "status_share_ce": {
+        "valid": 0.4568,
+        "invalid": 0.1844,
+        "warning": 0.3372,
+        "unverifiable": 0.0216
+      },
+      "status_share_ce_recomputed_check": {
+        "valid": 0.4568,
+        "invalid": 0.1844,
+        "warning": 0.3372,
+        "unverifiable": 0.0216
+      },
+      "status_share_nli": {
+        "valid": 0.5187,
+        "warning": 0.3847,
+        "unverifiable": 0.0216,
+        "invalid": 0.0749
+      },
+      "ce": {
+        "n_consensus": 65,
+        "tp": 16,
+        "fp": 2,
+        "fn": 35,
+        "confusion": {
+          "ok->invalid": 2,
+          "bad->valid": 12,
+          "bad->unverifiable": 14,
+          "ok->valid": 5,
+          "bad->warning": 9,
+          "ok->warning": 7,
+          "bad->invalid": 16
+        },
+        "precision_sample": 0.8889,
+        "recall_sample": 0.3137,
+        "precision_weighted": 0.8889,
+        "recall_weighted": 0.2669
+      },
+      "nli": {
+        "n_consensus": 65,
+        "tp": 5,
+        "fp": 1,
+        "fn": 46,
+        "confusion": {
+          "ok->invalid": 1,
+          "bad->valid": 17,
+          "bad->unverifiable": 14,
+          "ok->valid": 6,
+          "bad->warning": 15,
+          "ok->warning": 7,
+          "bad->invalid": 5
+        },
+        "precision_sample": 0.8333,
+        "recall_sample": 0.098,
+        "precision_weighted": 0.8333,
+        "recall_weighted": 0.0834
+      },
+      "auc_supports_label": {
+        "n": 52,
+        "n_Y": 29,
+        "ce": 0.6709,
+        "nli": 0.6177
+      }
+    },
+    "significance_vs_ce": {
+      "controlled_mcnemar": {
+        "C0_original": {
+          "only_first_correct": 12,
+          "only_second_correct": 26,
+          "p": 0.0336
+        },
+        "C2_neighbor": {
+          "only_first_correct": 272,
+          "only_second_correct": 19,
+          "p": 1.59e-58
+        },
+        "C3_far": {
+          "only_first_correct": 330,
+          "only_second_correct": 2,
+          "p": 1.26e-95
+        }
+      },
+      "controlled_f1_diff_ce_minus_nli": {
+        "diff": 0.1784,
+        "ci95": [
+          0.1626,
+          0.1931
+        ]
+      },
+      "real_bad_citations_mcnemar": {
+        "only_first_correct": 11,
+        "only_second_correct": 0,
+        "p": 0.000977
+      },
+      "note": "first = cross-encoder, second = NLI; 'correct' = verifier xử lý đúng ca (D2.outcome) / gắn invalid (D3)."
+    }
+  },
+  "xlmr_large": {
+    "model": "joeddav/xlm-roberta-large-xnli",
+    "controlled": {
+      "threshold_fa5": {
+        "tau": 0.0075,
+        "balanced_acc": 0.5979,
+        "tpr_bad": 0.2441,
+        "tnr_ok": 0.9517,
+        "criterion": "false_alarm<= 0.05"
+      },
+      "threshold_balanced": {
+        "tau": 0.9489,
+        "balanced_acc": 0.8215,
+        "tpr_bad": 0.9328,
+        "tnr_ok": 0.7103,
+        "criterion": "balanced_accuracy"
+      },
+      "auc_test": {
+        "C0_vs_C2": 0.8819,
+        "C0_vs_C3": 0.9197
+      },
+      "fa5": {
+        "per_variant_correct": {
+          "C0_original": 0.9596,
+          "C1_nonexistent": 1.0,
+          "C2_neighbor": 0.2523,
+          "C3_far": 0.3297,
+          "C4_expired": 1.0,
+          "C5_fabricated": 1.0
+        },
+        "precision": 0.9841,
+        "recall": 0.6553,
+        "f1": 0.7867
+      },
+      "balanced": {
+        "per_variant_correct": {
+          "C0_original": 0.796,
+          "C1_nonexistent": 1.0,
+          "C2_neighbor": 0.8692,
+          "C3_far": 0.9653,
+          "C4_expired": 1.0,
+          "C5_fabricated": 1.0
+        },
+        "precision": 0.9471,
+        "recall": 0.9581,
+        "f1": 0.9525
+      }
+    },
+    "real_answers": {
+      "n_citations": 694,
+      "status_share_ce": {
+        "valid": 0.4568,
+        "invalid": 0.1844,
+        "warning": 0.3372,
+        "unverifiable": 0.0216
+      },
+      "status_share_ce_recomputed_check": {
+        "valid": 0.4568,
+        "invalid": 0.1844,
+        "warning": 0.3372,
+        "unverifiable": 0.0216
+      },
+      "status_share_nli": {
+        "valid": 0.5086,
+        "warning": 0.3804,
+        "unverifiable": 0.0216,
+        "invalid": 0.0893
+      },
+      "ce": {
+        "n_consensus": 65,
+        "tp": 16,
+        "fp": 2,
+        "fn": 35,
+        "confusion": {
+          "ok->invalid": 2,
+          "bad->valid": 12,
+          "bad->unverifiable": 14,
+          "ok->valid": 5,
+          "bad->warning": 9,
+          "ok->warning": 7,
+          "bad->invalid": 16
+        },
+        "precision_sample": 0.8889,
+        "recall_sample": 0.3137,
+        "precision_weighted": 0.8889,
+        "recall_weighted": 0.2669
+      },
+      "nli": {
+        "n_consensus": 65,
+        "tp": 6,
+        "fp": 1,
+        "fn": 45,
+        "confusion": {
+          "ok->invalid": 1,
+          "bad->valid": 17,
+          "bad->unverifiable": 14,
+          "ok->valid": 6,
+          "bad->warning": 14,
+          "ok->warning": 7,
+          "bad->invalid": 6
+        },
+        "precision_sample": 0.8571,
+        "recall_sample": 0.1176,
+        "precision_weighted": 0.8571,
+        "recall_weighted": 0.1001
+      },
+      "auc_supports_label": {
+        "n": 52,
+        "n_Y": 29,
+        "ce": 0.6709,
+        "nli": 0.5727
+      }
+    },
+    "significance_vs_ce": {
+      "controlled_mcnemar": {
+        "C0_original": {
+          "only_first_correct": 14,
+          "only_second_correct": 19,
+          "p": 0.487
+        },
+        "C2_neighbor": {
+          "only_first_correct": 246,
+          "only_second_correct": 22,
+          "p": 4.45e-49
+        },
+        "C3_far": {
+          "only_first_correct": 288,
+          "only_second_correct": 3,
+          "p": 2.06e-81
+        }
+      },
+      "controlled_f1_diff_ce_minus_nli": {
+        "diff": 0.1546,
+        "ci95": [
+          0.1391,
+          0.1792
+        ]
+      },
+      "real_bad_citations_mcnemar": {
+        "only_first_correct": 10,
+        "only_second_correct": 0,
+        "p": 0.00195
+      },
+      "note": "first = cross-encoder, second = NLI; 'correct' = verifier xử lý đúng ca (D2.outcome) / gắn invalid (D3)."
+    }
+  }
+}
