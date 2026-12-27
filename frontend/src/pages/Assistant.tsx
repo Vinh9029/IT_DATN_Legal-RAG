@@ -1,11 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate, useLocation, Link } from 'react-router-dom';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
 import { Brand_mark } from '@/components/Brand_mark';
 import { Button } from '@/components/ui/button';
 import { Legal_disclaimer } from '@/components/Legal_disclaimer';
-import { Status_badge } from '@/components/Status_badge';
+import { Markdown_response } from '@/components/Markdown_response';
 import { Citation_report } from '@/components/Citation_report';
 import { Model_selector } from '@/components/Model_selector';
 import { Thinking_indicator } from '@/components/Thinking_indicator';
@@ -29,6 +27,7 @@ import {
 import { 
   getThreads, 
   getThread, 
+  saveThreads,
   createThread, 
   addMessageToThread, 
   updateThreadMessages,
@@ -42,6 +41,17 @@ import {
   updateBranchMessages
 } from '@/lib/session-store';
 import type { ChatMessage, ChatThread, VerboseRAGInfo, SubThreadItem, LegalChunk } from '@/lib/session-store';
+import {
+  fetchUserThreadsFromSupabase,
+  syncUpsertThread,
+  syncRenameThread,
+  syncTogglePinThread,
+  syncUpdateThreadTheme,
+  syncDeleteThread,
+  syncUpsertMessage,
+  syncDeleteMessage,
+  syncUpsertSubThread,
+} from '@/lib/assistant-supabase';
 import { 
   BookOpen, 
   Plus, 
@@ -471,10 +481,46 @@ export const Assistant: React.FC = () => {
     }
   }, [threadId]);
 
+  // Đồng bộ lịch sử threads / messages / sub_threads từ Supabase khi đã đăng nhập
+  useEffect(() => {
+    if (!user?.id) return;
+    let cancelled = false;
+
+    fetchUserThreadsFromSupabase(user.id)
+      .then((remoteThreads) => {
+        if (cancelled) return;
+        const localThreads = getThreads();
+        const remoteIds = new Set(remoteThreads.map((t) => t.id));
+        // Giữ lại các thread local đang mở (chưa có trên remote) để không làm gián đoạn phiên hiện tại
+        const localOnly = localThreads.filter((t) => !remoteIds.has(t.id) && (t.id === threadId || t.messages.length > 0));
+        const merged = [...localOnly, ...remoteThreads].sort(
+          (a, b) => (b.isPinned ? 1 : 0) - (a.isPinned ? 1 : 0),
+        );
+        saveThreads(merged);
+        setThreads(merged);
+
+        if (threadId) {
+          const matched = merged.find((t) => t.id === threadId);
+          if (matched) {
+            setCurrentThread(matched);
+            if (matched.themeBg) setActiveTheme(matched.themeBg);
+          }
+        }
+      })
+      .catch((err) => {
+        console.error('[Supabase] Không thể tải lịch sử Assistant:', err);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id, threadId]);
+
   const handleNewThread = () => {
     const newT = createThread();
     setThreads(getThreads());
     setCurrentThread(newT);
+    if (user?.id) void syncUpsertThread(user.id, newT);
     navigate(`/tro-ly/${newT.id}`);
     setSidebarOpen(false);
   };
@@ -490,22 +536,27 @@ export const Assistant: React.FC = () => {
     if (updated) {
       setCurrentThread({ ...updated });
       setThreads(getThreads());
+      if (user?.id) void syncTogglePinThread(user.id, currentThread.id, !!updated.isPinned);
     }
   };
 
   const handleRenameSubmit = () => {
     if (!currentThread || !newTitleInput.trim()) return;
-    const updated = renameThread(currentThread.id, newTitleInput.trim());
+    const nextTitle = newTitleInput.trim();
+    const updated = renameThread(currentThread.id, nextTitle);
     if (updated) {
       setCurrentThread({ ...updated });
       setThreads(getThreads());
+      if (user?.id) void syncRenameThread(user.id, currentThread.id, nextTitle);
     }
     setIsRenaming(false);
   };
 
   const handleDeleteCurrent = () => {
     if (!currentThread) return;
-    deleteThread(currentThread.id);
+    const deletedId = currentThread.id;
+    deleteThread(deletedId);
+    if (user?.id) void syncDeleteThread(user.id, deletedId);
     const remaining = getThreads();
     setThreads(remaining);
     if (remaining.length > 0) {
@@ -522,6 +573,7 @@ export const Assistant: React.FC = () => {
     if (updated) {
       setCurrentThread({ ...updated });
       setThreads(getThreads());
+      if (user?.id) void syncDeleteMessage(user.id, msgId);
       if (activeBranchMsgId === msgId) {
         setActiveBranchMsgId(null);
       }
@@ -531,6 +583,9 @@ export const Assistant: React.FC = () => {
   const handleOpenBranch = (msg: ChatMessage) => {
     if (!currentThread) return;
     const branch = createOrGetBranch(currentThread.id, msg.id, msg.content);
+    if (user?.id && branch) {
+      void syncUpsertSubThread(user.id, currentThread.id, branch);
+    }
     const freshThread = getThread(currentThread.id);
     if (freshThread) {
       setCurrentThread({ ...freshThread, messages: freshThread.messages.map(m => ({ ...m })) });
@@ -604,6 +659,13 @@ export const Assistant: React.FC = () => {
       setCurrentThread({ ...freshAfterAdd, messages: freshAfterAdd.messages.map(m => ({ ...m })) });
     }
     setThreads(getThreads());
+    if (user?.id) {
+      const uid = user.id;
+      const syncBranch = parentMsg?.branch
+        ? syncUpsertSubThread(uid, threadId, parentMsg.branch)
+        : Promise.resolve();
+      void syncBranch.then(() => syncUpsertMessage(uid, threadId, userSubMsg, parentMsgId));
+    }
     setIsBranchGenerating(true);
 
     branchAbortControllerRef.current = new AbortController();
@@ -651,6 +713,10 @@ export const Assistant: React.FC = () => {
           );
           syncBranchState(currentBranchMessages);
           setThreads(getThreads());
+          if (user?.id) {
+            const doneSub = currentBranchMessages.find(m => m.id === aiSubMsgId);
+            if (doneSub) void syncUpsertMessage(user.id, threadId, doneSub, parentMsgId);
+          }
           setIsBranchGenerating(false);
         },
         onError: (err) => {
@@ -658,6 +724,10 @@ export const Assistant: React.FC = () => {
             m.id === aiSubMsgId ? { ...m, content: `⚠️ Lỗi: ${err.message}`, isStreaming: false } : m
           );
           syncBranchState(currentBranchMessages);
+          if (user?.id) {
+            const errSub = currentBranchMessages.find(m => m.id === aiSubMsgId);
+            if (errSub) void syncUpsertMessage(user.id, threadId, errSub, parentMsgId);
+          }
           setIsBranchGenerating(false);
         }
       },
@@ -688,6 +758,7 @@ export const Assistant: React.FC = () => {
     if (currentThread) {
       updateThreadTheme(currentThread.id, theme);
       setThreads(getThreads());
+      if (user?.id) void syncUpdateThreadTheme(user.id, currentThread.id, theme);
     }
   };
 
@@ -730,6 +801,13 @@ export const Assistant: React.FC = () => {
     if (updatedThread) {
       setCurrentThread({ ...updatedThread });
       setThreads(getThreads());
+    }
+    if (user?.id) {
+      const uid = user.id;
+      const threadSnapshot = updatedThread ?? currentThread;
+      void syncUpsertThread(uid, threadSnapshot).then(() =>
+        syncUpsertMessage(uid, threadSnapshot.id, userMsg),
+      );
     }
 
     const assistantMsgId = 'msg-ai-' + Date.now();
@@ -799,6 +877,10 @@ export const Assistant: React.FC = () => {
             setCurrentThread(prev => prev ? { ...prev, messages: currentMessages } : null);
             setThreads(getThreads());
           }
+          if (user?.id) {
+            const doneMsg = currentMessages.find(m => m.id === assistantMsgId);
+            if (doneMsg) void syncUpsertMessage(user.id, targetThreadId, doneMsg);
+          }
           setIsGenerating(false);
         },
         onCitationUpdate: (data) => {
@@ -826,6 +908,10 @@ export const Assistant: React.FC = () => {
               : prev
           );
           setThreads(getThreads());
+          if (user?.id) {
+            const citedMsg = updatedMsgs.find((u) => u.id === assistantMsgId);
+            if (citedMsg) void syncUpsertMessage(user.id, targetThreadId, citedMsg);
+          }
         },
         onError: (err) => {
           currentMessages = currentMessages.map(m => 
@@ -834,6 +920,10 @@ export const Assistant: React.FC = () => {
           if (currentThread) {
             updateThreadMessages(currentThread.id, currentMessages);
             setCurrentThread(prev => prev ? { ...prev, messages: currentMessages } : null);
+          }
+          if (user?.id) {
+            const errMsg = currentMessages.find(m => m.id === assistantMsgId);
+            if (errMsg) void syncUpsertMessage(user.id, targetThreadId, errMsg);
           }
           setIsGenerating(false);
         }
@@ -857,40 +947,7 @@ export const Assistant: React.FC = () => {
   };
 
   const renderMarkdownContent = (content: string) => {
-    return (
-      <ReactMarkdown 
-        remarkPlugins={[remarkGfm]}
-        components={{
-          p: ({ children }) => <p className="mb-4 leading-relaxed">{children}</p>,
-          h1: ({ children }) => <h1 className="text-2xl font-bold mt-6 mb-3 border-b pb-2">{children}</h1>,
-          h2: ({ children }) => <h2 className="text-xl font-bold mt-5 mb-2">{children}</h2>,
-          h3: ({ children }) => <h3 className="text-lg font-bold text-[#2563EB] mt-4 mb-2">{children}</h3>,
-          h4: ({ children }) => <h4 className="text-base font-semibold mt-3 mb-1">{children}</h4>,
-          ul: ({ children }) => <ul className="list-disc list-inside space-y-2 mb-4">{children}</ul>,
-          ol: ({ children }) => <ol className="list-decimal list-inside space-y-2 mb-4">{children}</ol>,
-          li: ({ children }) => <li className="leading-relaxed">{children}</li>,
-          blockquote: ({ children }) => (
-            <div className="my-4 border-l-4 border-[#2563EB] bg-[#2563EB]/10 p-4 rounded-r-md italic">
-              {children}
-            </div>
-          ),
-          strong: ({ children }) => {
-            const text = String(children);
-            if (text.includes('Status Badge:') || text.includes('Còn hiệu lực') || text.includes('Hết hiệu lực') || text.includes('Sửa đổi')) {
-              return <Status_badge status={text} />;
-            }
-            return <strong className="font-semibold">{children}</strong>;
-          },
-          code: ({ children }) => (
-            <code className="rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 font-mono text-xs text-[#2563EB] font-medium border border-slate-200">
-              {children}
-            </code>
-          )
-        }}
-      >
-        {content}
-      </ReactMarkdown>
-    );
+    return <Markdown_response content={content} enableStatusBadge />;
   };
 
   // Determine chat area theme background styles
@@ -993,11 +1050,13 @@ export const Assistant: React.FC = () => {
                             e.stopPropagation();
                             if (e.key === 'Enter') {
                               if (sidebarRenameValue.trim()) {
-                                const updated = renameThread(t.id, sidebarRenameValue.trim());
+                                const nextTitle = sidebarRenameValue.trim();
+                                const updated = renameThread(t.id, nextTitle);
                                 if (updated && currentThread?.id === t.id) {
                                   setCurrentThread({ ...updated });
                                 }
                                 setThreads(getThreads());
+                                if (user?.id) void syncRenameThread(user.id, t.id, nextTitle);
                               }
                               setSidebarRenameId(null);
                             }
@@ -1005,11 +1064,13 @@ export const Assistant: React.FC = () => {
                           }}
                           onBlur={() => {
                             if (sidebarRenameValue.trim()) {
-                              const updated = renameThread(t.id, sidebarRenameValue.trim());
+                              const nextTitle = sidebarRenameValue.trim();
+                              const updated = renameThread(t.id, nextTitle);
                               if (updated && currentThread?.id === t.id) {
                                 setCurrentThread({ ...updated });
                               }
                               setThreads(getThreads());
+                              if (user?.id) void syncRenameThread(user.id, t.id, nextTitle);
                             }
                             setSidebarRenameId(null);
                           }}

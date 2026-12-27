@@ -1,7 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
 import {
   ArrowRight,
   ArrowUp,
@@ -18,6 +16,7 @@ import {
 } from 'lucide-react';
 import { Button, cn } from './ui/button';
 import { Model_selector } from './Model_selector';
+import { Markdown_response } from './Markdown_response';
 import { Thinking_indicator } from './Thinking_indicator';
 import { streamQuickChat } from '@/lib/chat-service';
 import { LLM_MODEL_OPTIONS, getLlmModelOption, type LlmModelOption } from '@/lib/llm-options';
@@ -467,23 +466,7 @@ export const Floating_chatbot: React.FC<FloatingChatbotProps> = ({
                         <div className="w-full rounded-2xl rounded-tl-sm border border-slate-200 bg-white p-3 text-xs leading-relaxed text-[#0F172A] shadow-xs">
                           {msg.content ? (
                             <div className={cn('space-y-2', msg.isStreaming && 'typing-cursor')}>
-                              <ReactMarkdown
-                                remarkPlugins={[remarkGfm]}
-                                components={{
-                                  p: ({ children }) => <p className="mb-2 last:mb-0 leading-relaxed">{children}</p>,
-                                  strong: ({ children }) => <strong className="font-semibold text-[#0F172A]">{children}</strong>,
-                                  ul: ({ children }) => <ul className="list-disc list-inside space-y-1 my-1">{children}</ul>,
-                                  ol: ({ children }) => <ol className="list-decimal list-inside space-y-1 my-1">{children}</ol>,
-                                  li: ({ children }) => <li className="leading-relaxed">{children}</li>,
-                                  code: ({ children }) => (
-                                    <code className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[11px] text-[#2563EB]">
-                                      {children}
-                                    </code>
-                                  ),
-                                }}
-                              >
-                                {msg.content}
-                              </ReactMarkdown>
+                              <Markdown_response content={msg.content} variant="compact" />
                             </div>
                           ) : (
                             <Thinking_indicator className="text-xs" />

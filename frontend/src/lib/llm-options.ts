@@ -6,6 +6,7 @@ export type LlmModelId =
   // | 'qwen3-8b-ollama'
   | 'qwen35-ollama'
   | 'qwen35-legal-ollama'
+  | 'vn-legal-qwen35-ollama'
   | 'gemini-3.8-flash'
   | 'gemini-3.8-pro';
 
@@ -48,6 +49,15 @@ export const LLM_MODEL_OPTIONS: LlmModelOption[] = [
   //   supportsNativeThinking: true,
   // },
   {
+    id: 'gemini-3.8-flash',
+    label: 'Gemini 3.8 Flash (Google AI)',
+    shortLabel: 'Gemini 3.8 Flash',
+    provider: 'gemini',
+    model: 'gemini-3.8-flash',
+    engineTag: 'Google Gemini',
+    supportsNativeThinking: false,
+  },
+  {
     id: 'qwen35-ollama',
     label: 'Qwen3.5 4B (Ollama Vision)',
     shortLabel: 'Qwen3.5 4B · Vision',
@@ -62,7 +72,7 @@ export const LLM_MODEL_OPTIONS: LlmModelOption[] = [
     label: 'Qwen3.5 4B Legal Fine-tuned (Ollama Vision)',
     shortLabel: 'Qwen3.5 4B Legal · FT',
     provider: 'ollama',
-    model: 'qwen3.5-legal:4b',
+    model: 'vn-legal-qwen',
     engineTag: 'Ollama',
     // Fine-tune với thinking tắt (HF: ThanhVu101/Vietnamese-Legal-Qwen3.5-4B-GGUF)
     supportsNativeThinking: false,

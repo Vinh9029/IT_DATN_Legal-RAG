@@ -1,8 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
 import { User, Sparkles, CheckCircle2, Search } from 'lucide-react';
 import { Status_badge } from './Status_badge';
+import { Markdown_response } from './Markdown_response';
 
 const DEMO_SCENARIOS = [
   {
@@ -148,18 +147,7 @@ export const Hero_chat_demo: React.FC = () => {
               ) : (
                 <div className="space-y-2">
                   <div className="font-sans text-slate-700 leading-relaxed space-y-2">
-                    <ReactMarkdown
-                      remarkPlugins={[remarkGfm]}
-                      components={{
-                        p: ({ children }) => <p className="mb-2 last:mb-0 leading-relaxed">{children}</p>,
-                        strong: ({ children }) => <strong className="font-semibold text-[#0F172A]">{children}</strong>,
-                        ol: ({ children }) => <ol className="list-decimal list-inside space-y-1.5 my-1.5">{children}</ol>,
-                        ul: ({ children }) => <ul className="list-disc list-inside space-y-1.5 my-1.5">{children}</ul>,
-                        li: ({ children }) => <li className="leading-relaxed">{children}</li>,
-                      }}
-                    >
-                      {typedAnswer}
-                    </ReactMarkdown>
+                    <Markdown_response content={typedAnswer} variant="compact" />
                   </div>
                   {stage === 'completed' && currentScenario.statusLabel && (
                     <div className="pt-2">

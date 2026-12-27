@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowUp, Brain, ChevronDown, ChevronRight, CornerUpLeft, RefreshCw, Redo2, Square, Trash2, Undo2, X } from 'lucide-react';
 import { cn } from '@/components/ui/button';
 import { Model_selector } from '@/components/Model_selector';
+import { Markdown_response } from '@/components/Markdown_response';
 import { Autosize_textarea } from '@/components/community/Autosize_textarea';
 import { Thinking_indicator } from '@/components/Thinking_indicator';
 import type { AssistantStatus } from '@/lib/drafting/ai-service';
@@ -370,7 +371,13 @@ const Assistant_message: React.FC<{
           )}
         </div>
       )}
-      <p className={cn('whitespace-pre-wrap text-sm leading-relaxed', message.error ? 'text-red-600' : 'text-[#0F172A]')}>{message.content}</p>
+      {message.error ? (
+        <p className="whitespace-pre-wrap text-sm leading-relaxed text-red-600">{message.content}</p>
+      ) : (
+        <div className="text-sm leading-relaxed text-[#0F172A]">
+          <Markdown_response content={message.content} variant="compact" />
+        </div>
+      )}
 
       {edits.length > 0 && (
         <div className="mt-3 overflow-hidden rounded-xl border border-slate-200">
